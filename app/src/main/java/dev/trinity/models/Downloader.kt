@@ -85,7 +85,6 @@ class Downloader(
         while (scope.isActive) {
             attempt++
             try {
-                if (spec.peerFile == null) awaitInternet(spec, attempt)
                 download(spec, attempt)
                 set(DownloadState(spec.id, spec.sizeBytes, spec.sizeBytes, "done"))
                 TLog.i(TAG, "${spec.id} ready")
@@ -102,7 +101,7 @@ class Downloader(
                 val wait = (5_000L shl (attempt - 1).coerceAtMost(6)).coerceAtMost(300_000L)
                 // wake early when the network comes back
                 val f = net
-                if (f != null && !f.value.internet && spec.peerFile == null) {
+                if (f != null && !f.value.internet && spec.peerFile == null && !peers(spec)) {
                     // offline: skip the backoff and go again as soon as the network is back
                     set(DownloadState(spec.id, have, spec.sizeBytes, "waiting", "$msg – waiting for the network", attempt))
                     f.first { it.internet }
@@ -164,16 +163,43 @@ class Downloader(
         else -> t.message ?: t.javaClass.simpleName
     }
 
-    private fun sources(spec: ModelSpec): List<String> {
-        val f = spec.peerFile ?: return listOf(spec.url)
+    private fun peers(spec: ModelSpec) = peerSources(spec).isNotEmpty()
+
+    /** LAN URLs of this model on the other members (they answer 404 until they have it complete). */
+    private fun peerSources(spec: ModelSpec): List<String> {
+        if (spec.archive) return emptyList() // voices are extracted folders; small, fetched from the internet
+        val f = spec.peerFile ?: spec.fileName
         return peerBases().map { "${it.trimEnd('/')}/models/file/${java.net.URLEncoder.encode(f, "UTF-8")}" }
-            .ifEmpty { throw IllegalStateException("No other Trinity device online that has this model") }
+    }
+
+    /**
+     * Model sharing: try the other phones first (one phone downloads from the internet, the rest
+     * copy it over Wi-Fi with the same SHA-256 check), then the internet URL.
+     */
+    private fun sources(spec: ModelSpec): List<String> {
+        val peers = peerSources(spec)
+        if (spec.peerFile != null) return peers.ifEmpty { throw IllegalStateException("No other Trinity device online that has this model") }
+        return peers + spec.url
     }
 
     private suspend fun download(spec: ModelSpec, attempt: Int) = withContext(Dispatchers.IO) {
         var lastErr: Throwable? = null
+        val peerSet = peerSources(spec).toSet()
         for (src in sources(spec)) {
-            try { downloadFrom(spec, src, attempt); return@withContext } catch (t: CancellationException) { throw t } catch (t: ChecksumException) { throw t } catch (t: Throwable) { lastErr = t }
+            val peer = src in peerSet
+            try {
+                if (!peer) {
+                    // with peers online, don't block on the internet: retry soon, a peer may finish first
+                    if (peers(spec) && net?.value?.internet == false) error("No internet and no Trinity phone has this model yet")
+                    awaitInternet(spec, attempt)
+                }
+                downloadFrom(spec, src, attempt)
+                if (peer) TLog.i(TAG, "${spec.id} copied from a Trinity peer over the LAN")
+                return@withContext
+            } catch (t: CancellationException) { throw t } catch (t: ChecksumException) {
+                if (!peer) throw t
+                lastErr = t // a bad peer copy: try the next source
+            } catch (t: Throwable) { lastErr = t }
         }
         throw lastErr ?: IllegalStateException("no source")
     }
@@ -192,7 +218,7 @@ class Downloader(
         while (true) {
             conn = url.openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false
-            conn.connectTimeout = 15000
+            conn.connectTimeout = if ("/models/file/" in src) 3000 else 15000 // LAN peers answer fast or not at all
             conn.readTimeout = 30000
             conn.setRequestProperty("User-Agent", "Trinity-Android")
             if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")

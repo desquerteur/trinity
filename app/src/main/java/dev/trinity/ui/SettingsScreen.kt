@@ -64,7 +64,9 @@ fun SettingsScreen(onBack: () -> Unit) {
         Section("Models") {
             Hint("Language model of the system:")
             Choice(ModelCatalog.of(ModelKind.LLM).map { it.id to "${it.title} (${mb(it.sizeBytes / 1048576)}, ~${mb(it.ramMb.toLong())} RAM)" }, sys.llmModelId) { v -> setSys { it.copy(llmModelId = v) } }
-            Hint("Speech recognition:")
+            Hint("Speech recognition engine:")
+            Choice(listOf("android" to "Android system recognizer (Google, live words) – default", "whisper" to "Whisper (local, offline)"), sys.sttEngine) { v -> setSys { it.copy(sttEngine = v) } }
+            Hint("Whisper model (used when Whisper is selected and as offline fallback):")
             Choice(ModelCatalog.of(ModelKind.STT).map { it.id to it.title }, sys.sttModelId) { v -> setSys { it.copy(sttModelId = v) } }
             ModelCatalog.all.forEach { m ->
                 val installed = ModelCatalog.isInstalled(ctx, m)

@@ -50,6 +50,9 @@ class TrinityRuntime(val context: Context) {
     val discovery = Discovery(context)
     val llama = LlamaRuntime(context, scope)
     val stt = WhisperStt(context, scope)
+    val androidStt = dev.trinity.voice.AndroidStt(context)
+    /** True when the active speech recognizer can take an utterance now. */
+    fun sttReadyNow(): Boolean = (store.current.system.sttEngine != "whisper" && androidStt.available()) || stt.ready
     val tts = PiperTts(context)
 
     private val _roles = MutableStateFlow<Set<Role>>(emptySet())
@@ -70,7 +73,8 @@ class TrinityRuntime(val context: Context) {
     init {
         cluster.extraRoutes = { web.install(this) }
         cluster.modelFile = { name ->
-            val spec = ModelCatalog.all.firstOrNull { it.peerFile == name }
+            // imported models by their peer name, catalog/URL models by file name (not voice archives)
+            val spec = ModelCatalog.all.firstOrNull { it.peerFile == name } ?: ModelCatalog.all.firstOrNull { !it.archive && it.fileName == name }
             spec?.let { ModelCatalog.localPath(context, it) }?.takeIf { it.isFile && ModelCatalog.isInstalled(context, spec) }
         }
         ModelCatalog.setCustom(store.current.system.customModels)
@@ -89,7 +93,7 @@ class TrinityRuntime(val context: Context) {
         runCatching { context.startService(android.content.Intent(context, dev.trinity.service.TrinityService::class.java).setAction(dev.trinity.service.TrinityService.ACTION_STOP)) }
             .onFailure { stop() }
     }
-    val voice = VoicePipeline(context, store, cluster, brain, stt, tts, scope) { store.current.onboarded }
+    val voice = VoicePipeline(context, store, cluster, brain, stt, androidStt, tts, scope) { store.current.onboarded }
     val updates = UpdateManager(context, scope, { store.current.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
 
     private val _portableEvent = MutableStateFlow("")
@@ -117,7 +121,7 @@ class TrinityRuntime(val context: Context) {
                 batteryPercent = p.batteryPercent, charging = p.charging, temperatureC = p.temperatureC,
                 cpuLoad = DeviceProbe.cpuLoad(),
                 llmModel = ls.modelId, llmReady = ls.ready && Role.INFERENCE_WORKER in _roles.value && !draining,
-                sttReady = stt.ready, ttsReady = tts.ready,
+                sttReady = sttReadyNow(), ttsReady = tts.ready,
                 tokensPerSecond = brain.lastTokensPerSecond, activeRequests = brain.active.get(), draining = draining,
                 addresses = DeviceProbe.ipv4Addresses(),
                 appVersionCode = updates.versionCode, appVersionName = updates.versionName,

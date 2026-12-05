@@ -21,8 +21,18 @@ data class NetState(
     val lan: Boolean = false,
     /** IPv4 addresses of the Wi-Fi/Ethernet network, as Android reports them right now. */
     val lanAddresses: List<String> = emptyList(),
+    /** Wi-Fi frequency in MHz (0 = unknown / not on Wi-Fi). */
+    val wifiMhz: Int = 0,
     val changedAt: Long = 0,
-)
+) {
+    /** "2.4 GHz", "5 GHz", "6 GHz" or "". */
+    val wifiBand: String get() = when (wifiMhz) {
+        in 2400..2500 -> "2.4 GHz"
+        in 4900..5900 -> "5 GHz"
+        in 5925..7125 -> "6 GHz"
+        else -> ""
+    }
+}
 
 /**
  * Watches connectivity so setup can insist on internet first, downloads resume the moment the
@@ -77,7 +87,10 @@ class NetworkMonitor(private val context: Context) {
                 cm.getLinkProperties(n)?.linkAddresses?.map { it.address }?.filterIsInstance<Inet4Address>()?.mapNotNull { it.hostAddress }?.let { addrs += it }
             }
         }
-        NetState(internet, lan, addrs.distinct(), System.currentTimeMillis())
+        val mhz = if (lan) runCatching {
+            context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency ?: 0
+        }.getOrDefault(0).coerceAtLeast(0) else 0
+        NetState(internet, lan, addrs.distinct(), mhz, System.currentTimeMillis())
     }.getOrDefault(NetState())
 
     companion object {

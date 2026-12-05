@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.trinity.TrinityApp
@@ -159,8 +160,12 @@ private fun NetworkStep(onBack: () -> Unit, onNext: () -> Unit) {
     Page("Network", onBack = onBack) {
         Hint("Trinity first needs this phone in your home Wi-Fi: the models (about 0.2–2 GB) are downloaded from the internet once, and all your Trinity phones talk to each other over this Wi-Fi.")
         Section("Status") {
-            Text(if (net.lan) "✓ Connected to Wi-Fi ${net.lanAddresses.joinToString().let { if (it.isNotEmpty()) "($it)" else "" }}" else "✗ Not connected to Wi-Fi",
+            Text(if (net.lan) "✓ Connected to Wi-Fi ${net.lanAddresses.joinToString().let { if (it.isNotEmpty()) "($it)" else "" }} ${net.wifiBand}".trim() else "✗ Not connected to Wi-Fi",
                 color = if (net.lan) Color(0xFF55E39B) else Color(0xFFFF6B6B))
+            if (net.wifiBand == "2.4 GHz") Text(
+                "⚠ This phone is on 2.4 GHz. Many routers isolate 2.4 GHz devices from the rest of the network, so phones can't find each other. Put all Trinity phones on the same band (ideally 5 GHz).",
+                color = Color(0xFFFFC857), fontSize = 12.sp,
+            )
             Text(
                 when { online -> "✓ Internet works (model server reachable)"; probe == "checking" -> "… checking internet access"; else -> "✗ No internet: $probe" },
                 color = when { online -> Color(0xFF55E39B); probe == "checking" -> TextDim; else -> Color(0xFFFF6B6B) },

@@ -47,6 +47,7 @@ class VoicePipeline(
     private val cluster: ClusterNode,
     private val brain: Brain,
     private val stt: WhisperStt,
+    private val androidStt: AndroidStt,
     private val tts: PiperTts,
     private val scope: CoroutineScope,
     private val enabled: () -> Boolean,
@@ -156,14 +157,31 @@ class VoicePipeline(
         while (!Thread.currentThread().isInterrupted) {
             cancelTurn = false
             val c = store.current
-            set(EyeState.LISTENING, if (followUp) "" else "")
+            set(EyeState.LISTENING, "")
             playCue()
-            val pcm = record(mic, ep, if (followUp) c.followUpSeconds * 1000 else 7000) ?: return
-            if (cancelTurn) return
-            if (!stt.ready) { set(EyeState.ERROR, "Speech recognition is not ready yet"); speakSafe(notReadyText()); return }
-            set(EyeState.UNDERSTANDING, "")
-            val text = runCatching { runBlocking { stt.transcribe(pcm, c.system.language) } }
-                .onFailure { TLog.e(TAG, "stt", it) }.getOrNull()
+            val timeout = if (followUp) c.followUpSeconds * 1000 else 7000
+            var text: String? = null
+            var useWhisper = c.system.sttEngine == "whisper" || !androidStt.available()
+            if (!useWhisper) {
+                when (val r = listenSystem(mic, c.system.language, timeout)) {
+                    is AndroidStt.Result.Text -> text = r.text
+                    AndroidStt.Result.NoSpeech -> if (followUp || cancelTurn) return else { set(EyeState.CONFUSED, "?"); Thread.sleep(1200); return }
+                    is AndroidStt.Result.Failed -> {
+                        TLog.w(TAG, "system recognizer failed (${r.error}), falling back to whisper")
+                        useWhisper = true
+                        set(EyeState.LISTENING, "")
+                    }
+                }
+                if (cancelTurn) return
+            }
+            if (useWhisper) {
+                val pcm = record(mic, ep, timeout) ?: return
+                if (cancelTurn) return
+                if (!stt.ready) { set(EyeState.ERROR, "Speech recognition is not ready yet"); speakSafe(notReadyText()); return }
+                set(EyeState.UNDERSTANDING, "")
+                text = runCatching { runBlocking { stt.transcribe(pcm, c.system.language) } }
+                    .onFailure { TLog.e(TAG, "stt", it) }.getOrNull()
+            }
             if (text.isNullOrBlank() || text.length < 2) {
                 if (followUp) return
                 set(EyeState.CONFUSED, "?")
@@ -174,6 +192,25 @@ class VoicePipeline(
             _status.value = _status.value.copy(lastHeard = text, caption = text)
             if (!answer(mic, text)) return
             followUp = true
+        }
+    }
+
+    /**
+     * One utterance through the Android system recognizer. Our own microphone is released while
+     * it listens (the recognizer needs the mic) and taken back afterwards for barge-in.
+     */
+    private fun listenSystem(mic: AudioInput, language: String, timeoutMs: Int): AndroidStt.Result {
+        mic.stop()
+        try {
+            return androidStt.listen(
+                language = language,
+                noSpeechTimeoutMs = timeoutMs,
+                cancelled = { cancelTurn || Thread.currentThread().isInterrupted },
+                onPartial = { p -> _status.value = _status.value.copy(state = EyeState.LISTENING, caption = p) },
+                onLevel = { l -> _status.value = _status.value.copy(micLevel = l) },
+            )
+        } finally {
+            try { mic.start() } catch (t: Throwable) { TLog.e(TAG, "mic restart", t) }
         }
     }
 

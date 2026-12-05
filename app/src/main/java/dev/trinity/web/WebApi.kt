@@ -55,6 +55,7 @@ class WebApi(private val rt: TrinityRuntime) {
                         wakeWord = b.optString("wakeWord", s.wakeWord),
                         llmModelId = b.optString("llmModelId", s.llmModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.LLM } ?: s.llmModelId,
                         sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
+                        sttEngine = b.optString("sttEngine", s.sttEngine).takeIf { it in setOf("android", "whisper") } ?: s.sttEngine,
                         memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
                     )
                 }
@@ -252,7 +253,7 @@ class WebApi(private val rt: TrinityRuntime) {
                 .put("webUrl", webUrl).put("localName", localName))
             .put("system", JSONObject().put("version", s.version).put("assistantName", s.assistantName).put("personality", s.personality)
                 .put("language", s.language).put("voiceId", s.voiceId).put("wakeWord", s.wakeWord).put("llmModelId", s.llmModelId)
-                .put("sttModelId", s.sttModelId).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)
+                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)
                 .put("pinSet", s.webPinHash.isNotEmpty()))
             .put("cluster", JSONObject().put("paired", v.paired).put("systemName", v.systemName).put("term", v.term)
                 .put("coordinatorId", v.coordinatorId ?: "").put("connected", v.connected).put("lastEvent", v.lastEvent)
@@ -289,7 +290,7 @@ class WebApi(private val rt: TrinityRuntime) {
                 .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", c.updateChannel).put("room", c.room).put("deviceName", c.deviceName))
             .put("update", JSONObject().put("current", rt.updates.versionName).put("phase", upd.phase).put("message", upd.message)
                 .put("offer", upd.offer?.let { JSONObject().put("versionName", it.versionName).put("notes", it.notes) } ?: JSONObject.NULL))
-            .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", ""))
+            .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", "").put("wifiBand", net.wifiBand))
     }
 
     companion object {

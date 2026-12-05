@@ -136,8 +136,9 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <p class="dim small">Applies to all devices. Each phone downloads the selected models itself.</p>
   <div class="two">
    <div><label>Language model (LLM)</label><select name="llmModelId"></select></div>
-   <div><label>Speech recognition (STT)</label><select name="sttModelId"></select></div>
+   <div><label>Whisper model (offline fallback)</label><select name="sttModelId"></select></div>
   </div>
+  <label>Speech recognition engine</label><select name="sttEngine"><option value="android">Android system recognizer (Google, live words) – default</option><option value="whisper">Whisper (local, offline)</option></select>
   <label>Voice (TTS, matching the system language)</label><select name="voiceId"></select>
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
  </form>
@@ -378,6 +379,7 @@ function renderModels(sy){
  if(canFill(f)){
   setOpts(f.elements.llmModelId,modelOpts('LLM'),sy.llmModelId);
   setOpts(f.elements.sttModelId,modelOpts('STT'),sy.sttModelId);
+  f.elements.sttEngine.value=sy.sttEngine||'android';
   setOpts(f.elements.voiceId,modelOpts('TTS',ttsFilt(sy)),sy.voiceId);
  }
  const dl={};(S.downloads||[]).forEach(x=>dl[x.id]=x);

@@ -20,6 +20,8 @@ data class SystemConfig(
     val wakeWord: String = "hey_jarvis",
     val llmModelId: String = "qwen2.5-1.5b-instruct-q4_k_m",
     val sttModelId: String = "whisper-base-q5_1",
+    /** "android" = system recognizer (Google, streamed partial words; default), "whisper" = local whisper.cpp. Whisper is always the fallback. */
+    val sttEngine: String = "android",
     val memoryEnabled: Boolean = true,
     val arbitrationWindowMs: Int = 400,
     /** User-added models (own GGUF / whisper ggml), downloaded by every device from [CustomModel.url]. */
