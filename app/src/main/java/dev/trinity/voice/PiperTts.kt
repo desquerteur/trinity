@@ -48,6 +48,8 @@ class PiperTts(private val context: Context) {
             // A native crash can't be caught. Remember that a load is running, so the next start
             // doesn't crash-loop on the same voice.
             val marker = File(context.filesDir, "tts-loading-$voiceId")
+            // a crash loop happens within seconds; an old marker (e.g. from a half-extracted voice) gets a fresh try
+            if (marker.exists() && System.currentTimeMillis() - marker.lastModified() > 10 * 60_000L) marker.delete()
             val crashes = if (marker.exists()) marker.readText().toIntOrNull() ?: 1 else 0
             if (crashes >= 2) {
                 // logged once per voice instead of every reconcile round (3 s)
@@ -66,7 +68,8 @@ class PiperTts(private val context: Context) {
                     numThreads = 2,
                 ),
             )
-            tts = OfflineTts(config = cfg)
+            // The marker only counts native crashes; a Java error (e.g. a broken model file) is not one.
+            tts = try { OfflineTts(config = cfg) } catch (t: Throwable) { marker.delete(); throw t }
             marker.delete()
             voiceDir = dir.path
             ready = true

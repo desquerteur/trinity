@@ -266,7 +266,17 @@ class Downloader(
         }
         if (spec.archive) {
             set(DownloadState(spec.id, have, total, "extracting", attempt = attempt))
-            extractTarBz2(part, dir)
+            // Extract into a staging folder and move it into place only when complete: otherwise the
+            // runtime sees the .onnx while it is still being written and fails to load it (0.3.x, A51).
+            val staging = File(dir, ".extract-${spec.id}")
+            staging.deleteRecursively()
+            extractTarBz2(part, staging)
+            staging.listFiles()?.forEach { top ->
+                val dest = File(dir, top.name)
+                dest.deleteRecursively()
+                check(top.renameTo(dest)) { "move of ${top.name} failed" }
+            }
+            staging.deleteRecursively()
             part.delete()
             // keep espeak-ng-data: sherpa-onnx's Piper frontend requires it (crashes natively without it)
         } else {
