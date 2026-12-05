@@ -60,9 +60,10 @@ class AudioInput(private val echoCancel: Boolean = true) : AutoCloseable {
     fun stop() {
         effects.forEach { runCatching { it.release() } }
         effects.clear()
+        val wasOn = record != null
         record?.let { runCatching { it.stop() }; it.release() }
         record = null
-        TLog.i("Audio", "microphone off")
+        if (wasOn) TLog.i("Audio", "microphone off")
     }
 
     override fun close() = stop()

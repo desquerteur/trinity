@@ -36,6 +36,7 @@ class PiperTts(private val context: Context) {
     /** Current output level 0..1 (RMS of the samples being played). */
     val level: StateFlow<Float> = _level
     @Volatile var ready = false; private set
+    private val skippedVoices = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     suspend fun load(dir: File, voiceId: String) = withContext(Dispatchers.Default) {
         mutex.withLock {
@@ -48,7 +49,11 @@ class PiperTts(private val context: Context) {
             // doesn't crash-loop on the same voice.
             val marker = File(context.filesDir, "tts-loading-$voiceId")
             val crashes = if (marker.exists()) marker.readText().toIntOrNull() ?: 1 else 0
-            if (crashes >= 2) error("voice $voiceId crashed the TTS engine twice – skipped (see Diagnostics)")
+            if (crashes >= 2) {
+                // logged once per voice instead of every reconcile round (3 s)
+                if (skippedVoices.add(voiceId)) dev.trinity.core.TLog.w("TTS", "voice $voiceId crashed the TTS engine twice – skipped (see Diagnostics)")
+                return@withLock
+            }
             marker.writeText("${crashes + 1}")
             piperPhonemizeInitialize(context.applicationContext)
             val cfg = OfflineTtsConfig(

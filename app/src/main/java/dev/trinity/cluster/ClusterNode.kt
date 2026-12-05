@@ -34,6 +34,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -200,14 +201,21 @@ class ClusterNode(
         val pc = PairingClient(mode, secret, c.deviceId)
         val body = TrinityJson.encodeToString(PairRequest.serializer(), pc.request(c.deviceName, c.room))
         var lastErr = "no address reachable"
-        for (h in hosts) {
-            // probe first, so the user gets a precise reason instead of a bare timeout
-            val probe = runCatching {
-                val c = URL("http://${hostPort(h, port)}/info").openConnection() as HttpURLConnection
-                c.connectTimeout = 3000; c.readTimeout = 3000
-                val t = c.inputStream.bufferedReader().readText(); c.disconnect()
-                org.json.JSONObject(t)
-            }
+        // probe every address at once (an invite lists Wi-Fi, mobile and VPN addresses; probing them one
+        // after the other made a join wait several seconds per dead address), reachable ones first
+        val probes = kotlinx.coroutines.coroutineScope {
+            hosts.distinct().map { h ->
+                async {
+                    h to runCatching {
+                        val c = URL("http://${hostPort(h, port)}/info").openConnection() as HttpURLConnection
+                        c.connectTimeout = 2500; c.readTimeout = 2500
+                        val t = c.inputStream.bufferedReader().readText(); c.disconnect()
+                        org.json.JSONObject(t)
+                    }
+                }
+            }.map { it.await() }
+        }.sortedBy { (_, r) -> if (r.getOrNull()?.optBoolean("pairing") == true) 0 else if (r.isSuccess) 1 else 2 }
+        for ((h, probe) in probes) {
             val info = probe.getOrNull()
             if (info == null) {
                 val e = probe.exceptionOrNull()
@@ -763,7 +771,19 @@ class ClusterNode(
 
     private suspend fun connectToCoordinator(): Boolean {
         val codec = this.codec ?: return false
-        for ((host, port) in candidateAddresses().take(12)) {
+        // check all candidates at once with a short TCP connect, so dead addresses (old IPs, mobile
+        // data, VPN) don't cost 2.5 s each one after the other; keep the original order among the live ones
+        val cands = candidateAddresses().take(12)
+        val live = withContext(Dispatchers.IO) {
+            kotlinx.coroutines.coroutineScope {
+                cands.map { (h, p) ->
+                    async {
+                        runCatching { java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(h, p), 1200) }; true }.getOrDefault(false)
+                    }
+                }.map { it.await() }
+            }
+        }
+        for ((host, port) in cands.filterIndexed { i, _ -> live[i] }) {
             val session = withTimeoutOrNull(2500) {
                 runCatching { client.webSocketSession(host = host, port = port, path = "/link") }.getOrNull()
             } ?: continue
