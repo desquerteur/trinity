@@ -41,17 +41,28 @@ class PiperTts(private val context: Context) {
         mutex.withLock {
             if (voiceDir == dir.path && tts != null) return@withLock
             tts?.release(); tts = null; ready = false
+            // sherpa-onnx's Piper frontend needs espeak-ng-data; without it OfflineTts() crashes natively.
+            val espeak = File(dir, "espeak-ng-data")
+            check(espeak.isDirectory) { "espeak-ng-data missing in ${dir.name} – voice will be downloaded again" }
+            // A native crash can't be caught. Remember that a load is running, so the next start
+            // doesn't crash-loop on the same voice.
+            val marker = File(context.filesDir, "tts-loading-$voiceId")
+            val crashes = if (marker.exists()) marker.readText().toIntOrNull() ?: 1 else 0
+            if (crashes >= 2) error("voice $voiceId crashed the TTS engine twice – skipped (see Diagnostics)")
+            marker.writeText("${crashes + 1}")
             piperPhonemizeInitialize(context.applicationContext)
             val cfg = OfflineTtsConfig(
                 model = OfflineTtsModelConfig(
                     vits = OfflineTtsVitsModelConfig(
                         model = File(dir, "$voiceId.onnx").path,
                         tokens = File(dir, "tokens.txt").path,
+                        dataDir = espeak.path,
                     ),
                     numThreads = 2,
                 ),
             )
             tts = OfflineTts(config = cfg)
+            marker.delete()
             voiceDir = dir.path
             ready = true
             TLog.i("TTS", "voice $voiceId loaded (lang=${tts?.lang()}, rate=${tts?.sampleRate()})")

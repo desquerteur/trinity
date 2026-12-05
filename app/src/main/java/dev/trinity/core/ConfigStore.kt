@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +37,11 @@ class ConfigStore(private val context: Context, private val scope: CoroutineScop
     init {
         val loaded = runBlocking {
             val raw = context.dataStore.data.first()[KEY]
-            raw?.let { runCatching { TrinityJson.decodeFromString(DeviceConfig.serializer(), it) }.getOrNull() }
+            TLog.i("Config", "loaded ${raw?.length ?: 0} chars from DataStore")
+            raw?.let { r ->
+                runCatching { TrinityJson.decodeFromString(DeviceConfig.serializer(), r) }
+                    .onFailure { TLog.e("Config", "stored config unreadable", it) }.getOrNull()
+            }
         }
         val initial = (loaded ?: DeviceConfig()).let {
             if (it.deviceId.isBlank()) it.copy(deviceId = UUID.randomUUID().toString().replace("-", "").take(16)) else it
@@ -51,7 +57,9 @@ class ConfigStore(private val context: Context, private val scope: CoroutineScop
         val next = transform(_config.value)
         if (next != _config.value) {
             _config.value = next
-            persist(next)
+            // Must not be cancelled: the new value can close the very screen whose coroutine scope
+            // called us (e.g. onboarded = true ends onboarding), which used to drop the write.
+            withContext(NonCancellable) { persist(next) }
         }
         next
     }
@@ -61,6 +69,7 @@ class ConfigStore(private val context: Context, private val scope: CoroutineScop
     }
 
     private suspend fun persist(c: DeviceConfig) {
-        context.dataStore.edit { it[KEY] = TrinityJson.encodeToString(DeviceConfig.serializer(), c) }
+        runCatching { context.dataStore.edit { it[KEY] = TrinityJson.encodeToString(DeviceConfig.serializer(), c) } }
+            .onFailure { TLog.e("Config", "persist failed", it) }
     }
 }

@@ -82,7 +82,7 @@ object ModelCatalog {
 
     fun isInstalled(ctx: Context, spec: ModelSpec): Boolean {
         val p = localPath(ctx, spec)
-        return if (spec.archive) File(p, "${spec.id}.onnx").exists() && File(p, "tokens.txt").exists()
+        return if (spec.archive) File(p, "${spec.id}.onnx").exists() && File(p, "tokens.txt").exists() && File(p, "espeak-ng-data").isDirectory
         else p.exists() && p.length() == spec.sizeBytes && File(p.path + ".verified").exists()
     }
 

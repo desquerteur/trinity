@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         minSdk = 26
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += ((findProperty("trinityAbis") as String?) ?: "arm64-v8a").split(",") } // -PtrinityAbis=arm64-v8a,x86_64 for emulator diagnostics
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")

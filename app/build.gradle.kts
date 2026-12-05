@@ -7,8 +7,8 @@ plugins {
 
 // Every release must raise versionCode, otherwise the in-app updater ignores it.
 // Test builds can override both: -PtrinityVersionName=0.1.1-rc1 -PtrinityVersionCode=2
-val trinityVersionName = (findProperty("trinityVersionName") as String?) ?: "0.1.1"
-val trinityVersionCode = (findProperty("trinityVersionCode") as String?)?.toInt() ?: 3
+val trinityVersionName = (findProperty("trinityVersionName") as String?) ?: "0.1.2"
+val trinityVersionCode = (findProperty("trinityVersionCode") as String?)?.toInt() ?: 4
 
 android {
     namespace = "dev.trinity"
@@ -21,7 +21,7 @@ android {
         targetSdk = 36
         versionCode = trinityVersionCode
         versionName = trinityVersionName
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += ((findProperty("trinityAbis") as String?) ?: "arm64-v8a").split(",") } // -PtrinityAbis=arm64-v8a,x86_64 for emulator diagnostics
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

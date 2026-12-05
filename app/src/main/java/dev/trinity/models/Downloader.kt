@@ -128,8 +128,7 @@ class Downloader(private val context: Context, private val scope: CoroutineScope
             set(DownloadState(spec.id, have, spec.sizeBytes, "extracting"))
             extractTarBz2(part, dir)
             part.delete()
-            // espeak-ng-data in the package is not used (piper-phonemize embeds its own data)
-            File(target, "espeak-ng-data").deleteRecursively()
+            // keep espeak-ng-data: sherpa-onnx's Piper frontend requires it (crashes natively without it)
         } else {
             target.delete()
             check(part.renameTo(target)) { "rename failed" }

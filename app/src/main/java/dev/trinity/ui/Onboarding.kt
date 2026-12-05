@@ -115,7 +115,8 @@ fun Onboarding(onDone: () -> Unit) {
         }
         4 -> PermissionsStep(onBack = { step = 3 }, busy = busy, error = error) {
             busy = true; error = null
-            scope.launch {
+            // Runs in the app scope: finishing onboarding removes this screen (and its coroutine scope).
+            rt.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
                 val wanted = if (computeHere) setOf(Role.VOICE_SATELLITE, Role.INFERENCE_WORKER, Role.COORDINATOR, Role.STANDALONE, Role.API_HOST)
                 else setOf(Role.VOICE_SATELLITE, Role.STANDALONE)
                 rt.store.update { it.copy(wantedRoles = wanted) }

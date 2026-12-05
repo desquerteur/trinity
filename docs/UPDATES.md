@@ -52,6 +52,15 @@ See [BUILD.md §4](BUILD.md#4-publishing-a-release). Always raise `versionCode`.
 
 - Unit tests: `UpdatePolicyTest` (release selection, channel, version ordering, peer selection,
   GitHub JSON parsing).
-- Emulator (AVD `release-test`, Android 14): 0.1.1-rc1 (versionCode 2) found v0.1.1 on GitHub,
-  downloaded and verified it, installed it through the Android dialog and restarted the node.
-  See docs/TESTING.md.
+- Emulator (AVD `release-test`, Android 14), 5 Dec 2026:
+  - 0.1.1-rc1 (versionCode 2) found v0.1.1 on GitHub 15 s after start. The banner showed
+    "Update available: Trinity 0.1.1 · 56 MB · from GitHub". *Install update* opened the "install
+    unknown apps" screen. After allowing it, the app downloaded and verified the APK (SHA-256 and
+    signing certificate) and opened Android's "Do you want to update this app?" dialog. After
+    *Update*, 0.1.1 (versionCode 3) was installed (`INSTALL_SUCCEEDED`).
+  - Onboarded node, package replaced: `PackageReplacedReceiver` started the service again.
+    Android 14 refused the microphone FGS type from the background, the fallback (specialUse)
+    kicked in, and the cluster server, mDNS advertising, STT and the wake word came back with the
+    persisted system (same system id, coordinator).
+- Not yet tested: LAN transfer between two real phones (needs two devices; the selection logic is
+  unit-tested and the `/update/apk` route is plain file serving).
