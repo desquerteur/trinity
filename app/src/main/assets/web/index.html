@@ -234,7 +234,7 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <h3>Test chat</h3>
   <p class="dim small">Type a request as if you had spoken it. The answer is shown here, not spoken.</p>
   <div class="chat" id="chatLog"></div>
-  <form id="chatF" class="row" style="flex-wrap:nowrap"><input id="chatIn" autocomplete="off" placeholder="What's the weather like?"><button>Send</button></form>
+  <form id="chatF" class="row" style="flex-wrap:nowrap"><input id="chatIn" autocomplete="off" placeholder="What's the weather like?"><label class="small" style="white-space:nowrap;display:flex;align-items:center;gap:4px"><input type="checkbox" id="chatSpeak" style="width:auto">aloud</label><button>Send</button></form>
  </div>
 </section>
 </main>
@@ -500,7 +500,7 @@ async function loadLog(quiet){
 function bubble(cls,text,src){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;if(src){const s=document.createElement('span');s.className='src';s.textContent=src;d.appendChild(s)}const c=$('#chatLog');c.appendChild(d);c.scrollTop=c.scrollHeight;return d}
 async function chat(){
  const i=$('#chatIn'),t=i.value.trim();if(!t)return;i.value='';bubble('u',t);const w=bubble('b','…');
- try{const j=await api('/api/chat',{text:t});w.textContent=j.answer||'(no answer)';if(j.source){const s=document.createElement('span');s.className='src';s.textContent='via '+j.source;w.appendChild(s)}}
+ try{const j=await api('/api/chat',{text:t,speak:$('#chatSpeak').checked});w.textContent=j.answer||'(no answer)';if(j.source){const s=document.createElement('span');s.className='src';s.textContent='via '+j.source;w.appendChild(s)}}
  catch(e){w.textContent='Error: '+e.message;w.classList.add('err')}
 }
 

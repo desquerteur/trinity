@@ -166,9 +166,12 @@ class WebApi(private val rt: TrinityRuntime) {
 
         post("/api/chat") {
             guarded {
-                val text = body().optString("text").trim()
+                val b = body()
+                val text = b.optString("text").trim()
                 require(text.isNotEmpty()) { "empty message" }
                 val answer = rt.brain.answer(text, {}, {})
+                // "speak": true reads the answer aloud on this phone (web UI "ask aloud", voice output test)
+                if (b.optBoolean("speak", false)) rt.voice.announce(dev.trinity.intelligence.speakable(answer))
                 ok(JSONObject().put("answer", answer).put("source", rt.brain.lastSource))
             }
         }
