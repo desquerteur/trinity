@@ -38,6 +38,11 @@ data class DeviceStatus(
     val activeRequests: Int = 0,
     val draining: Boolean = false,
     val addresses: List<String> = emptyList(),
+    /** Installed Trinity build; peers with an older build offer to update from this device. */
+    val appVersionCode: Int = 0,
+    val appVersionName: String = "",
+    val apkSha256: String = "",
+    val apkSize: Long = 0,
 )
 
 /**

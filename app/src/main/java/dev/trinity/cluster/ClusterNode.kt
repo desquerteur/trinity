@@ -19,6 +19,7 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondFile
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -82,6 +83,8 @@ class ClusterNode(
     /** Serves a chat request on this device's local model (set by the runtime). */
     var localServe: (suspend (List<ChatMessage>, Int, suspend (String) -> Unit) -> ChatResult)? = null
     var onAnnounce: (String) -> Unit = {}
+    /** This device's installed APK, served to peers that update over the LAN (set by the runtime). */
+    var apkFile: () -> java.io.File? = { null }
 
     private var server: EmbeddedServer<*, *>? = null
     private val client = HttpClient(ClientCIO) { install(ClientWebSockets) { pingIntervalMillis = 5000 } }
@@ -245,6 +248,13 @@ class ClusterNode(
                         }
                     }
                     call.respondText(TrinityJson.encodeToString(PairResponse.serializer(), resp), ContentType.Application.Json)
+                }
+                // In-app update over the LAN: the APK is public (same file as the GitHub release); the
+                // receiving phone checks size, SHA-256 and the signing certificate before installing.
+                get("/update/apk") {
+                    val f = apkFile()
+                    if (f == null || !f.canRead()) call.respondText("not available", status = io.ktor.http.HttpStatusCode.NotFound)
+                    else call.respondFile(f)
                 }
                 webSocket("/link") { handleIncoming(this) }
             }

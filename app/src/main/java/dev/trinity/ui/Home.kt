@@ -122,6 +122,7 @@ fun Home(onNavigate: (String) -> Unit) {
                     LinearProgressIndicator(progress = { d.fraction }, modifier = Modifier.widthIn(max = 320.dp))
                 }
             }
+            if (!active && !standby) UpdateBanner()
             if (!active && !standby && portable.isNotBlank()) Text(portable, color = TextDim, fontSize = 12.sp, textAlign = TextAlign.Center)
             if (!active && !standby && voice.state == EyeState.ERROR) Text(voice.caption, color = Color(0xFFFF6B6B), fontSize = 12.sp)
         }
@@ -151,7 +152,8 @@ private fun Menu(onClose: () -> Unit, onNavigate: (String) -> Unit) {
             TextButton({ rt.store.updateAsync { it.copy(muted = !it.muted) } }) { Text(if (cfg.muted) "Unmute microphone" else "Mute microphone", color = Accent) }
             TextButton({ onNavigate("cluster") }) { Text("Devices & cluster", color = Accent) }
             TextButton({ onNavigate("add") }) { Text("Add device", color = Accent) }
-            TextButton({ onNavigate("settings") }) { Text("Settings", color = Accent) }
+            val upd by rt.updates.state.collectAsState()
+            TextButton({ onNavigate("settings") }) { Text(if (upd.offer != null) "Settings · update available" else "Settings", color = Accent) }
             TextButton({ onNavigate("log") }) { Text("Diagnostics", color = Accent) }
             TextButton(onClose) { Text("Close", color = TextDim) }
         }

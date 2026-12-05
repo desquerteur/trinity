@@ -49,9 +49,16 @@ class TrinityService : Service() {
         try {
             ServiceCompat.startForeground(this, NOTIF_ID, notification(), type)
         } catch (t: Throwable) {
-            TLog.e("Service", "startForeground failed", t)
-            stopSelf()
-            return START_NOT_STICKY
+            // Started from the background (e.g. after an in-app update): Android may refuse the
+            // microphone type until the app is opened once; keep the cluster node running meanwhile.
+            val fallback = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            val ok = fallback != type && runCatching { ServiceCompat.startForeground(this, NOTIF_ID, notification(), fallback) }.isSuccess
+            if (!ok) {
+                TLog.e("Service", "startForeground failed", t)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            TLog.w("Service", "started without microphone type (${t.javaClass.simpleName}); open Trinity once to re-enable the wake word")
         }
         acquireLocks()
         TrinityApp.runtime.start()

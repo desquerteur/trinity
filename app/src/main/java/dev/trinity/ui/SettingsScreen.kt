@@ -42,6 +42,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     fun set(t: (dev.trinity.core.DeviceConfig) -> dev.trinity.core.DeviceConfig) = rt.store.updateAsync(t)
 
     Page("Settings", onBack = onBack) {
+        UpdateSection()
         Section("Personality (all devices)") {
             var name by remember { mutableStateOf(sys.assistantName) }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)

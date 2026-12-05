@@ -16,6 +16,7 @@ import dev.trinity.intelligence.LlamaRuntime
 import dev.trinity.memory.ConversationStore
 import dev.trinity.models.Downloader
 import dev.trinity.models.ModelCatalog
+import dev.trinity.update.UpdateManager
 import dev.trinity.voice.PiperTts
 import dev.trinity.voice.VoicePipeline
 import dev.trinity.voice.WhisperStt
@@ -54,6 +55,7 @@ class TrinityRuntime(val context: Context) {
     val cluster = ClusterNode(store, conversation, discovery, scope) { selfInfo() }
     val brain = Brain(store, conversation, cluster, llama, { _roles.value }, { ensureLocalModel() })
     val voice = VoicePipeline(context, store, cluster, brain, stt, tts, scope) { store.current.onboarded }
+    val updates = UpdateManager(context, scope, { store.current.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
 
     private val _portableEvent = MutableStateFlow("")
     val portableEvent: StateFlow<String> = _portableEvent
@@ -83,6 +85,8 @@ class TrinityRuntime(val context: Context) {
                 sttReady = stt.ready, ttsReady = tts.ready,
                 tokensPerSecond = brain.lastTokensPerSecond, activeRequests = brain.active.get(), draining = draining,
                 addresses = DeviceProbe.ipv4Addresses(),
+                appVersionCode = updates.versionCode, appVersionName = updates.versionName,
+                apkSha256 = updates.ownApkSha256, apkSize = updates.ownApkSize,
             ),
         )
     }
@@ -95,12 +99,14 @@ class TrinityRuntime(val context: Context) {
         power.start()
         cluster.localServe = { msgs, max, onDelta -> brain.serveLocal(msgs, max, onDelta) }
         cluster.onAnnounce = { voice.announce(it) }
+        cluster.apkFile = { updates.ownApk() }
         cluster.start()
         recomputeRoles()
         supervisor = scope.launch { superviseLoop() }
         scope.launch { power.state.collect { recomputeRoles() } }
         scope.launch { store.config.collect { recomputeRoles() } }
         voice.start()
+        updates.start()
     }
 
     /** Applies portable mode: effective roles from wanted roles, power state and the cluster. */

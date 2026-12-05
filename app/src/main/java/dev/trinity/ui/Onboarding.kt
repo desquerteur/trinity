@@ -77,6 +77,7 @@ fun Onboarding(onDone: () -> Unit) {
             Hint("One assistant, one personality, on all your old phones. Everything runs locally on your devices.")
             PrimaryButton("Create a new Trinity system") { mode = "create"; step = 1 }
             SecondaryButton("Join an existing system") { mode = "join"; step = 1 }
+            UpdateBanner()
         }
         1 -> Page("This device", onBack = { step = 0 }) {
             OutlinedTextField(deviceName, { deviceName = it }, label = { Text("Device name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)

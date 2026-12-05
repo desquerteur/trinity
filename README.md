@@ -7,10 +7,10 @@ assistant: an open alternative to Alexa and Google Home. Every phone runs the sa
 same animated eyes and speaks as the same personality with a shared conversation. Wake word, speech
 recognition, the language model and the voice all run on the phones themselves.
 
-> Status: **0.1.0 – first installable MVP.** See [What works](#what-works-in-010) and
+> Status: **0.1.1 – MVP with in-app updates.** See [What works](#what-works-in-01x) and
 > [docs/TESTING.md](docs/TESTING.md) for what is verified on real hardware.
 
-## What works in 0.1.0
+## What works in 0.1.x
 
 * **Local voice pipeline:** microWakeWord (on-device) → end-of-speech detection → whisper.cpp →
   llama.cpp (Qwen2.5 GGUF) streamed sentence by sentence → Piper voice. Follow-up questions without
@@ -27,6 +27,10 @@ recognition, the language model and the voice all run on the phones themselves.
 * **Portable mode:** take a phone off the charger - it keeps running as Trinity on battery, becomes a
   voice satellite, hands its coordinator role and running requests to docked phones, and takes its
   roles back when docked again. Alone (e.g. outside the house) it answers with its own model.
+* **In-app updates** (0.1.1+): Trinity checks GitHub Releases every 6 h (or on demand), and phones of
+  one system tell each other about newer builds, so only one phone downloads it from the internet and the
+  others take it over Wi-Fi. Each APK is checked (size, SHA-256, same signing key) and installed
+  with one tap in Android's installer. See [docs/UPDATES.md](docs/UPDATES.md).
 * Optional OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp server, cloud - only if you
   configure it).
 
@@ -36,7 +40,7 @@ Assistant, long-term memory, a custom "Hey Trinity" wake word. See [ROADMAP](#ro
 ## Install
 
 1. On each phone open the [latest release](https://github.com/desquerteur/trinity/releases/latest)
-   and download `trinity-<version>-release.apk` (Android 8.0+, 64-bit ARM).
+   and download `trinity-<version>.apk` (Android 8.0+, 64-bit ARM).
 2. Open the file and allow "install unknown apps" for your browser when Android asks.
 3. First phone: **Create a new Trinity system** → name, room → personality (name, language, wake word,
    voice) → model → permissions. The models are downloaded once over Wi-Fi
@@ -44,6 +48,9 @@ Assistant, long-term memory, a custom "Hey Trinity" wake word. See [ROADMAP](#ro
 4. More phones: on a phone that is already set up, long-press the eyes → **Add device** and scan the
    QR code with the new phone (*Join an existing system*), or type the 6-digit code.
 5. Say the wake word (e.g. "Hey Jarvis") or tap the eyes, then ask: *"Wie spät ist es?"*
+
+Updating: from 0.1.1 on, Trinity updates itself (Settings → Updates, or the banner on the face). 0.1.0 has
+no updater yet – install 0.1.1 over it once by hand; settings and pairing are kept.
 
 Tips: allow Trinity to ignore battery optimisation; keep phones on chargers; on Xiaomi/Huawei/Samsung
 also allow autostart / "unrestricted" battery use.
@@ -67,6 +74,7 @@ bash native/build-android.sh       # llama.cpp + whisper.cpp for arm64 (pinned c
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) – engines, roles, portable mode, cluster protocol, security
 * [docs/UPSTREAM.md](docs/UPSTREAM.md) – analysis of Ava, DistAI, PhoneBorg, llama.cpp, whisper.cpp, Piper, microWakeWord; versions; why this base
+* [docs/UPDATES.md](docs/UPDATES.md) – in-app updater, cluster update propagation, release flow
 * [docs/TESTING.md](docs/TESTING.md) – test report and hardware status
 * [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) – licences
 * [style.md](style.md) – visual design
@@ -75,7 +83,8 @@ bash native/build-android.sh       # llama.cpp + whisper.cpp for arm64 (pinned c
 
 Audio is analysed on the phone for the wake word and is not stored or sent anywhere before it is
 heard; after it, the recording is transcribed on the same phone and discarded. Only text travels
-between your paired phones, encrypted. No cloud, no telemetry, no account. The model servers listen
+between your paired phones, encrypted. No cloud, no telemetry, no account. The only internet requests besides model downloads are the
+update checks against the public GitHub Releases API (no identifiers sent; channel selectable). The model servers listen
 on localhost only.
 
 ## Roadmap

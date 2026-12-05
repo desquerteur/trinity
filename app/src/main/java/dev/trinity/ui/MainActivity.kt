@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val rt = TrinityApp.runtime
         if (rt.store.current.onboarded) TrinityService.start(this)
+        rt.updates.start() // also before onboarding, so a fresh install can update itself
         setContent {
             TrinityTheme {
                 val cfg by rt.store.config.collectAsState()
@@ -63,5 +64,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        TrinityApp.runtime.updates.permissionMaybeGranted()
     }
 }

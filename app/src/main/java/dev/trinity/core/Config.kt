@@ -65,6 +65,8 @@ data class DeviceConfig(
     val keepScreenOn: Boolean = true,
     /** Extra coordinator addresses (host:port), e.g. Tailscale IPs, tried when mDNS finds nothing. */
     val remoteHosts: List<String> = emptyList(),
+    /** Update channel: "prerelease" (default while Trinity is 0.x) or "stable". */
+    val updateChannel: String = "prerelease",
     // --- membership (set by pairing) ---
     val systemId: String = "",
     val systemName: String = "",

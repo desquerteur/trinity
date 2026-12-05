@@ -50,9 +50,4 @@ signed with the same key, otherwise Android refuses to install them over an exis
 
 ## 4. Publishing a release
 
-GitHub Actions are not used (billing). Releases are built locally and uploaded with `gh`:
-
-```bash
-gh release create v0.1.0 app/build/outputs/apk/release/trinity-0.1.0-release.apk \
-  --repo desquerteur/trinity --title "Trinity 0.1.0" --notes-file docs/release-notes/0.1.0.md
-```
+GitHub Actions are not used (billing). Releases are built locally on lexivers and published with`nscripts/release.py, which also uploads the `update.json` manifest the in-app updater reads:`n`n```bash`nexport GH_TOKEN=...            # token with contents:write on desquerteur/trinity`npython scripts/release.py release/trinity-0.1.1.apk 0.1.1 3 docs/release-notes/0.1.1.md`n# add --stable for a non-prerelease`n```n`nRaise `trinityVersionCode` in app/build.gradle.kts for every release (or pass`n`-PtrinityVersionName=... -PtrinityVersionCode=...`); the updater compares version codes.`n
