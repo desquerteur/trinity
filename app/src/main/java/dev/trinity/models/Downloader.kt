@@ -1,16 +1,21 @@
 package dev.trinity.models
 
 import android.content.Context
+import dev.trinity.core.NetState
 import dev.trinity.core.TLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.BufferedInputStream
@@ -25,17 +30,32 @@ data class DownloadState(
     val id: String,
     val bytes: Long,
     val total: Long,
-    val phase: String, // downloading | verifying | extracting | done | error
+    val phase: String, // waiting | downloading | verifying | extracting | done | error
     val error: String? = null,
+    /** Attempt number; downloads retry on their own with backoff and when the network returns. */
+    val attempt: Int = 0,
 ) {
     val fraction: Float get() = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
 
-/** Resumable HTTPS downloads with SHA-256 verification and tar.bz2 extraction for voices. */
-class Downloader(private val context: Context, private val scope: CoroutineScope) {
+/**
+ * Resumable downloads with SHA-256 verification and tar.bz2 extraction for voices.
+ * Never hangs silently: without internet a download waits in phase "waiting" and starts the moment
+ * the network is back; failures retry with backoff (5 s … 5 min) and keep the partial file, so the
+ * next attempt resumes with an HTTP Range request. Models imported on another phone
+ * (`trinity-peer://file`) are copied from that phone over the LAN.
+ */
+class Downloader(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val net: StateFlow<NetState>? = null,
+    /** base URLs ("http://ip:47800") of other online members, for LAN copies. */
+    private val peerBases: () -> List<String> = { emptyList() },
+) {
     private val _states = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
     val states: StateFlow<Map<String, DownloadState>> = _states
     private val jobs = mutableMapOf<String, Job>()
+    private val specs = mutableMapOf<String, ModelSpec>()
 
     @Synchronized
     fun ensure(spec: ModelSpec): Job? {
@@ -44,18 +64,59 @@ class Downloader(private val context: Context, private val scope: CoroutineScope
             return null
         }
         jobs[spec.id]?.takeIf { it.isActive }?.let { return it }
-        val job = scope.launch(Dispatchers.IO) {
-            try {
-                download(spec)
-                set(DownloadState(spec.id, spec.sizeBytes, spec.sizeBytes, "done"))
-                TLog.i(TAG, "${spec.id} ready")
-            } catch (t: Throwable) {
-                TLog.e(TAG, "${spec.id} failed", t)
-                set(DownloadState(spec.id, 0, spec.sizeBytes, "error", t.message ?: t.javaClass.simpleName))
-            }
-        }
+        specs[spec.id] = spec
+        val job = scope.launch(Dispatchers.IO) { runWithRetry(spec) }
         jobs[spec.id] = job
         return job
+    }
+
+    /** "Retry" button / network back: restarts every download that is not done, at once. */
+    @Synchronized
+    fun retryAll() {
+        for ((id, s) in _states.value) if (s.phase == "error" || s.phase == "waiting") {
+            jobs[id]?.cancel()
+            jobs.remove(id)
+            specs[id]?.let { ensure(it) }
+        }
+    }
+
+    private suspend fun runWithRetry(spec: ModelSpec) {
+        var attempt = 0
+        while (scope.isActive) {
+            attempt++
+            try {
+                if (spec.peerFile == null) awaitInternet(spec, attempt)
+                download(spec, attempt)
+                set(DownloadState(spec.id, spec.sizeBytes, spec.sizeBytes, "done"))
+                TLog.i(TAG, "${spec.id} ready")
+                return
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                val msg = friendly(t)
+                val permanent = t is ChecksumException
+                TLog.w(TAG, "${spec.id} attempt $attempt failed: $msg")
+                val have = File(ModelCatalog.dir(context), spec.fileName + ".part").length()
+                set(DownloadState(spec.id, have, spec.sizeBytes, "error", msg + if (permanent) "" else " – retrying automatically", attempt))
+                if (permanent && attempt >= 2) return
+                val wait = (5_000L shl (attempt - 1).coerceAtMost(6)).coerceAtMost(300_000L)
+                // wake early when the network comes back
+                val f = net
+                if (f != null && !f.value.internet && spec.peerFile == null) {
+                    // offline: skip the backoff and go again as soon as the network is back
+                    set(DownloadState(spec.id, have, spec.sizeBytes, "waiting", "$msg – waiting for the network", attempt))
+                    f.first { it.internet }
+                } else withTimeoutOrNull(wait) { delay(wait) }
+            }
+        }
+    }
+
+    private suspend fun awaitInternet(spec: ModelSpec, attempt: Int) {
+        val f = net ?: return
+        if (f.value.internet) return
+        set(DownloadState(spec.id, 0, spec.sizeBytes, "waiting", "No internet connection – waiting for the network", attempt))
+        TLog.i(TAG, "${spec.id}: waiting for internet")
+        f.first { it.internet }
     }
 
     suspend fun await(spec: ModelSpec): Boolean {
@@ -64,22 +125,70 @@ class Downloader(private val context: Context, private val scope: CoroutineScope
     }
 
     fun delete(spec: ModelSpec) {
+        synchronized(this) { jobs.remove(spec.id)?.cancel() }
         val p = ModelCatalog.localPath(context, spec)
-        p.deleteRecursively(); File(p.path + ".verified").delete(); File(p.path + ".part").delete()
+        p.deleteRecursively(); File(p.path + ".verified").delete(); File(ModelCatalog.dir(context), spec.fileName + ".part").delete()
         _states.update { it - spec.id }
+    }
+
+    /** Copies a model file chosen by the user (app file picker or web upload) into the model folder. */
+    fun importFile(spec: ModelSpec, input: java.io.InputStream, onProgress: (Long) -> Unit = {}): File {
+        val target = ModelCatalog.localPath(context, spec)
+        val part = File(target.path + ".import")
+        val md = MessageDigest.getInstance("SHA-256")
+        var n = 0L
+        FileOutputStream(part).use { out ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val r = input.read(buf); if (r < 0) break
+                out.write(buf, 0, r); md.update(buf, 0, r); n += r
+                if (n % (8 shl 20) < (1 shl 16)) onProgress(n)
+            }
+        }
+        target.delete()
+        check(part.renameTo(target)) { "rename failed" }
+        File(target.path + ".verified").writeText(md.digest().joinToString("") { "%02x".format(it) })
+        set(DownloadState(spec.id, n, n, "done"))
+        return target
     }
 
     private fun set(s: DownloadState) = _states.update { it + (s.id to s) }
 
-    private suspend fun download(spec: ModelSpec) = withContext(Dispatchers.IO) {
+    private class ChecksumException(msg: String) : Exception(msg)
+
+    private fun friendly(t: Throwable): String = when (t) {
+        is java.net.UnknownHostException -> "No internet (cannot resolve ${t.message ?: "host"})"
+        is java.net.SocketTimeoutException -> "Connection timed out"
+        is java.net.ConnectException -> "Cannot connect (${t.message ?: ""})"
+        is javax.net.ssl.SSLException -> "Secure connection failed (${t.message ?: ""}) – check date/time"
+        else -> t.message ?: t.javaClass.simpleName
+    }
+
+    private fun sources(spec: ModelSpec): List<String> {
+        val f = spec.peerFile ?: return listOf(spec.url)
+        return peerBases().map { "${it.trimEnd('/')}/models/file/${java.net.URLEncoder.encode(f, "UTF-8")}" }
+            .ifEmpty { throw IllegalStateException("No other Trinity device online that has this model") }
+    }
+
+    private suspend fun download(spec: ModelSpec, attempt: Int) = withContext(Dispatchers.IO) {
+        var lastErr: Throwable? = null
+        for (src in sources(spec)) {
+            try { downloadFrom(spec, src, attempt); return@withContext } catch (t: CancellationException) { throw t } catch (t: ChecksumException) { throw t } catch (t: Throwable) { lastErr = t }
+        }
+        throw lastErr ?: IllegalStateException("no source")
+    }
+
+    private suspend fun downloadFrom(spec: ModelSpec, src: String, attempt: Int) = withContext(Dispatchers.IO) {
         val dir = ModelCatalog.dir(context)
         val target = ModelCatalog.localPath(context, spec)
-        val part = File(dir, spec.url.substringAfterLast('/') + ".part")
+        val part = File(dir, spec.fileName + ".part")
         var have = if (part.exists()) part.length() else 0L
-        if (have > spec.sizeBytes) { part.delete(); have = 0 }
-        var url = URL(spec.url)
+        if (spec.sizeBytes > 0 && have > spec.sizeBytes) { part.delete(); have = 0 }
+        var total = spec.sizeBytes
+        var url = URL(src)
         var conn: HttpURLConnection
         var redirects = 0
+        var complete = false
         while (true) {
             conn = url.openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false
@@ -91,12 +200,17 @@ class Downloader(private val context: Context, private val scope: CoroutineScope
             if (code in 300..399 && redirects++ < 8) {
                 url = URL(url, conn.getHeaderField("Location")); conn.disconnect(); continue
             }
-            if (code == 416) { have = spec.sizeBytes; break }
-            if (code != 200 && code != 206) error("HTTP $code for ${spec.url}")
+            if (code == 416) { complete = true; break }
+            if (code != 200 && code != 206) { conn.disconnect(); error("HTTP $code from ${url.host}") }
             if (code == 200) have = 0
+            if (total <= 0) {
+                val len = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1
+                val range = conn.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                total = range ?: if (len > 0) have + len else 0
+            }
             break
         }
-        if (have < spec.sizeBytes) {
+        if (!complete) {
             RandomAccessFile(part, "rw").use { raf ->
                 raf.setLength(have); raf.seek(have)
                 BufferedInputStream(conn.inputStream, 1 shl 16).use { input ->
@@ -110,29 +224,29 @@ class Downloader(private val context: Context, private val scope: CoroutineScope
                         val now = System.currentTimeMillis()
                         if (now - lastEmit > 300) {
                             lastEmit = now
-                            set(DownloadState(spec.id, have, spec.sizeBytes, "downloading"))
+                            set(DownloadState(spec.id, have, total, "downloading", attempt = attempt))
                         }
                     }
                 }
             }
         }
         conn.disconnect()
-        if (part.length() != spec.sizeBytes) error("Incomplete download (${part.length()} of ${spec.sizeBytes} bytes)")
-        set(DownloadState(spec.id, have, spec.sizeBytes, "verifying"))
+        if (total > 0 && part.length() != total) error("Incomplete download (${part.length()} of $total bytes)")
+        set(DownloadState(spec.id, have, total, "verifying", attempt = attempt))
         val digest = sha256(part)
-        if (!digest.equals(spec.sha256, ignoreCase = true)) {
+        if (spec.sha256.isNotBlank() && !digest.equals(spec.sha256, ignoreCase = true)) {
             part.delete()
-            error("Checksum mismatch for ${spec.id}")
+            throw ChecksumException("Checksum mismatch for ${spec.id}")
         }
         if (spec.archive) {
-            set(DownloadState(spec.id, have, spec.sizeBytes, "extracting"))
+            set(DownloadState(spec.id, have, total, "extracting", attempt = attempt))
             extractTarBz2(part, dir)
             part.delete()
             // keep espeak-ng-data: sherpa-onnx's Piper frontend requires it (crashes natively without it)
         } else {
             target.delete()
             check(part.renameTo(target)) { "rename failed" }
-            File(target.path + ".verified").writeText(spec.sha256)
+            File(target.path + ".verified").writeText(digest)
         }
     }
 

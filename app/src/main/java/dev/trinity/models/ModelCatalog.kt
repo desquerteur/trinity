@@ -24,10 +24,33 @@ data class ModelSpec(
     /** For archives: the file inside the extracted folder that marks it complete. */
     val archive: Boolean = false,
     val voiceGender: String = "",
-)
+    /** Added by the user (system setting), not part of the built-in catalog. */
+    val custom: Boolean = false,
+) {
+    /** File name on disk; custom models are prefixed so two URLs with the same name never collide. */
+    val fileName: String get() = if (custom) "custom-$id-" + url.substringAfterLast('/').substringBefore('?').ifBlank { "model.bin" } else url.substringAfterLast('/')
+    /** Imported on one phone; other phones copy it over the LAN (`trinity-peer://<file>`). */
+    val peerFile: String? get() = if (url.startsWith(PEER_SCHEME)) url.removePrefix(PEER_SCHEME) else null
+
+    companion object { const val PEER_SCHEME = "trinity-peer://" }
+}
 
 object ModelCatalog {
-    val all = listOf(
+    /** User-added models of the current system, kept in step with SystemConfig.customModels by the runtime. */
+    @Volatile var customModels: List<ModelSpec> = emptyList()
+
+    fun setCustom(list: List<dev.trinity.core.CustomModel>) {
+        customModels = list.mapNotNull { c ->
+            val kind = runCatching { ModelKind.valueOf(c.kind) }.getOrNull() ?: return@mapNotNull null
+            if (kind == ModelKind.TTS) return@mapNotNull null
+            ModelSpec(c.id, kind, c.title.ifBlank { c.url.substringAfterLast('/') }, c.url, c.sizeBytes, c.sha256, "user-supplied", custom = true,
+                ramMb = if (kind == ModelKind.LLM && c.sizeBytes > 0) (c.sizeBytes / 1048576 * 13 / 10).toInt() + 300 else 0)
+        }
+    }
+
+    val all: List<ModelSpec> get() = builtin + customModels
+
+    private val builtin = listOf(
         // ---------- LLM (GGUF, llama.cpp) ----------
         ModelSpec(
             "qwen2.5-0.5b-instruct-q4_k_m", ModelKind.LLM, "Qwen2.5 0.5B Instruct (Q4_K_M) - for 2-3 GB phones",
@@ -78,13 +101,16 @@ object ModelCatalog {
 
     /** Path of the usable model: the GGUF/bin file, or the extracted voice folder. */
     fun localPath(ctx: Context, spec: ModelSpec): File =
-        if (spec.archive) File(dir(ctx), "vits-piper-${spec.id}") else File(dir(ctx), spec.url.substringAfterLast('/'))
+        if (spec.archive) File(dir(ctx), "vits-piper-${spec.id}") else File(dir(ctx), spec.fileName)
 
     fun isInstalled(ctx: Context, spec: ModelSpec): Boolean {
         val p = localPath(ctx, spec)
         return if (spec.archive) File(p, "${spec.id}.onnx").exists() && File(p, "tokens.txt").exists() && File(p, "espeak-ng-data").isDirectory
-        else p.exists() && p.length() == spec.sizeBytes && File(p.path + ".verified").exists()
+        else p.exists() && (spec.sizeBytes <= 0 || p.length() == spec.sizeBytes) && File(p.path + ".verified").exists()
     }
+
+    /** Stable id for a user-added model. */
+    fun customId(url: String): String = "c" + dev.trinity.cluster.Crypto.sha256(url.toByteArray()).take(5).joinToString("") { "%02x".format(it) }
 
     /** Picks a default LLM from the device RAM (leaves room for STT, TTS and Android). */
     fun defaultLlmFor(totalRamMb: Long): String = when {

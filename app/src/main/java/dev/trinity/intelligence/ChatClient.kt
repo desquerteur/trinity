@@ -20,6 +20,36 @@ data class ChatResult(val text: String, val tokens: Int, val tokensPerSecond: Fl
  * for user-configured endpoints (Ollama, LM Studio, external llama.cpp, cloud providers).
  */
 object ChatClient {
+    /** Non-streaming completion with OpenAI tools; returns the assistant message object. */
+    suspend fun complete(
+        baseUrl: String,
+        model: String,
+        messages: JSONArray,
+        tools: JSONArray?,
+        apiKey: String? = null,
+        maxTokens: Int = 256,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("stream", false)
+            put("max_tokens", maxTokens)
+            put("temperature", 0.3)
+            put("messages", messages)
+            if (tools != null && tools.length() > 0) put("tools", tools)
+        }
+        val c = URL(baseUrl.trimEnd('/') + "/chat/completions").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true
+        c.connectTimeout = 5000; c.readTimeout = 180_000
+        c.setRequestProperty("Content-Type", "application/json")
+        if (!apiKey.isNullOrBlank()) c.setRequestProperty("Authorization", "Bearer $apiKey")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val code = c.responseCode
+        val text = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+        c.disconnect()
+        if (code != 200) error("LLM HTTP $code ${text.take(200)}")
+        JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+    }
+
     suspend fun stream(
         baseUrl: String,
         model: String,

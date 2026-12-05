@@ -8,6 +8,7 @@ import android.os.Build
 import dev.trinity.core.TLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +26,8 @@ data class Discovered(
     val coordinator: Boolean,
     val term: Long,
     val seenAt: Long,
+    /** Known only from the LAN sweep (/info); mDNS entries do not carry it. */
+    val pairing: Boolean = false,
 )
 
 /**
@@ -132,6 +135,47 @@ class Discovery(private val context: Context) {
     }
 
     fun stop() { unadvertise(); stopDiscovery() }
+
+    /**
+     * Fallback when multicast (mDNS) is filtered by the router: asks every address of the own /24
+     * networks directly for /info on the cluster port. Unicast usually still works where mDNS does not.
+     */
+    suspend fun sweep(ownAddrs: List<String>): List<Discovered> = kotlinx.coroutines.coroutineScope {
+        val prefixes = ownAddrs.filter { it.count { c -> c == '.' } == 3 && !it.startsWith("127.") && !it.startsWith("100.") }
+            .map { it.substringBeforeLast('.') }.distinct().take(3)
+        val sem = kotlinx.coroutines.sync.Semaphore(48)
+        val jobs = prefixes.flatMap { p ->
+            (1..254).map { i ->
+                val host = "$p.$i"
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    if (host in ownAddrs) return@async null
+                    sem.acquire()
+                    try { probe(host) } finally { sem.release() }
+                }
+            }
+        }
+        val out = jobs.mapNotNull { it.await() }
+        if (out.isNotEmpty()) {
+            TLog.i(TAG, "LAN sweep found ${out.size} Trinity device(s): ${out.joinToString { it.host }}")
+            _found.update { m -> m + out.associateBy { "sweep-${it.host}" }.filterKeys { k -> m.values.none { it.host == k.removePrefix("sweep-") } } }
+        }
+        out
+    }
+
+    private fun probe(host: String): Discovered? = runCatching {
+        val s = java.net.Socket()
+        s.connect(java.net.InetSocketAddress(host, CLUSTER_PORT), 500)
+        s.close()
+        val c = java.net.URL("http://$host:$CLUSTER_PORT/info").openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 1500; c.readTimeout = 1500
+        val j = org.json.JSONObject(c.inputStream.bufferedReader().readText()); c.disconnect()
+        if (j.optString("app") != "trinity") return null
+        Discovered(
+            serviceName = "sweep-$host", host = host, port = CLUSTER_PORT, deviceId = j.optString("did"), deviceName = j.optString("name", host),
+            systemTag = j.optString("sys"), systemName = j.optString("sysname"), coordinator = j.optBoolean("coord"), term = j.optLong("term"),
+            seenAt = System.currentTimeMillis(), pairing = j.optBoolean("pairing"),
+        )
+    }.getOrNull()
 
     companion object {
         private const val TAG = "NSD"

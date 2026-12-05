@@ -41,7 +41,11 @@ class TrinityRuntime(val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = ConfigStore(context, scope)
     val power = PowerMonitor(context)
-    val downloader = Downloader(context, scope)
+    val net = dev.trinity.core.NetworkMonitor(context).also { it.start() }
+    val downloader = Downloader(context, scope, net.state) {
+        cluster.view.value.members.filter { it.online && it.deviceId != store.current.deviceId }
+            .flatMap { m -> m.status.addresses.map { "http://${ClusterNode.hostPort(it, m.port)}" } }
+    }
     val conversation = ConversationStore(context)
     val discovery = Discovery(context)
     val llama = LlamaRuntime(context, scope)
@@ -53,7 +57,38 @@ class TrinityRuntime(val context: Context) {
     val roles: StateFlow<Set<Role>> = _roles
 
     val cluster = ClusterNode(store, conversation, discovery, scope) { selfInfo() }
-    val brain = Brain(store, conversation, cluster, llama, { _roles.value }, { ensureLocalModel() })
+    val brain = Brain(store, conversation, cluster, llama, { _roles.value }, { ensureLocalModel() }) {
+        store.current.system.mcpServers.filter { it.enabled }.map { Triple(it.id, it.url, cluster.openShared(it.tokenEnc)) }
+    }
+    val web = dev.trinity.web.WebApi(this)
+    private val mdns = dev.trinity.cluster.MdnsResponder(
+        hostName = { dev.trinity.web.WebApi.LOCAL_NAME },
+        active = { cluster.view.value.isCoordinator },
+        addresses = { net.state.value.lanAddresses.ifEmpty { DeviceProbe.ipv4Addresses() } },
+    )
+
+    init {
+        cluster.extraRoutes = { web.install(this) }
+        cluster.modelFile = { name ->
+            val spec = ModelCatalog.all.firstOrNull { it.peerFile == name }
+            spec?.let { ModelCatalog.localPath(context, it) }?.takeIf { it.isFile && ModelCatalog.isInstalled(context, spec) }
+        }
+        ModelCatalog.setCustom(store.current.system.customModels)
+        scope.launch { store.config.collect { ModelCatalog.setCustom(it.system.customModels) } }
+        mdns.start()
+    }
+
+    /**
+     * Leaves the Trinity system completely: cluster membership, role, keys and peers are forgotten,
+     * the background service stops and the app returns to setup (create or join again).
+     */
+    suspend fun leaveSystem() {
+        TLog.i("Runtime", "leaving the system")
+        cluster.leave()
+        store.update { it.copy(onboarded = false) }
+        runCatching { context.startService(android.content.Intent(context, dev.trinity.service.TrinityService::class.java).setAction(dev.trinity.service.TrinityService.ACTION_STOP)) }
+            .onFailure { stop() }
+    }
     val voice = VoicePipeline(context, store, cluster, brain, stt, tts, scope) { store.current.onboarded }
     val updates = UpdateManager(context, scope, { store.current.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
 

@@ -54,7 +54,8 @@ fun Onboarding(onDone: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cfg by rt.store.config.collectAsState()
-    var step by rememberSaveable { mutableStateOf(0) }
+    // a system already exists (app closed on the last page): continue with the final page
+    var step by rememberSaveable { mutableStateOf(if (rt.store.current.systemId.isNotEmpty()) 5 else 0) }
     var mode by rememberSaveable { mutableStateOf("create") }
     var deviceName by rememberSaveable { mutableStateOf(cfg.deviceName.ifBlank { DeviceProbe.modelName() }) }
     var room by rememberSaveable { mutableStateOf(cfg.room) }
@@ -75,11 +76,13 @@ fun Onboarding(onDone: () -> Unit) {
         0 -> Page("Welcome to Trinity") {
             Eyes(dev.trinity.voice.EyeState.IDLE, 0f, Accent, Modifier.fillMaxWidth().height(160.dp))
             Hint("One assistant, one personality, on all your old phones. Everything runs locally on your devices.")
-            PrimaryButton("Create a new Trinity system") { mode = "create"; step = 1 }
-            SecondaryButton("Join an existing system") { mode = "join"; step = 1 }
+            PrimaryButton("Create a new Trinity system") { mode = "create"; step = 20 }
+            SecondaryButton("Join an existing system") { mode = "join"; step = 20 }
             UpdateBanner()
         }
-        1 -> Page("This device", onBack = { step = 0 }) {
+        20 -> NetworkStep(onBack = { step = 0 }) { step = 1 }
+        5 -> ReadyStep { rt.scope.launch(kotlinx.coroutines.Dispatchers.Main) { rt.store.update { it.copy(onboarded = true) }; onDone() } }
+        1 -> Page("This device", onBack = { step = 20 }) {
             OutlinedTextField(deviceName, { deviceName = it }, label = { Text("Device name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(room, { room = it }, label = { Text("Room (e.g. Kitchen)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Row { listOf("Living room", "Kitchen", "Bedroom", "Office").forEach { r -> Text(r, color = Accent, modifier = Modifier.padding(end = 12.dp).clickable { room = r }) } }
@@ -130,13 +133,64 @@ fun Onboarding(onDone: () -> Unit) {
                 val sys = rt.store.current.system
                 listOfNotNull(ModelCatalog.byId(sys.sttModelId), ModelCatalog.byId(sys.voiceId), if (computeHere) ModelCatalog.byId(sys.llmModelId) else null)
                     .forEach { rt.downloader.ensure(it) }
-                rt.store.update { it.copy(onboarded = true) }
                 TrinityService.start(ctx)
                 busy = false
-                onDone()
+                step = 5
             }
         }
         10 -> JoinStep(onBack = { step = 1 }) { step = 3 }
+    }
+}
+
+/** Step 1 of setup: get online first. Models come from the internet and pairing needs the Wi-Fi. */
+@Composable
+private fun NetworkStep(onBack: () -> Unit, onNext: () -> Unit) {
+    val rt = TrinityApp.runtime
+    val ctx = LocalContext.current
+    val net by rt.net.state.collectAsState()
+    var probe by remember { mutableStateOf<String?>("checking") }
+    var round by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(net.internet, net.lan, round) {
+        probe = "checking"
+        probe = dev.trinity.core.NetworkMonitor.canReach()
+        if (probe != null) { kotlinx.coroutines.delay(4000); round++ } // keep checking on its own
+    }
+    val online = probe == null
+    Page("Network", onBack = onBack) {
+        Hint("Trinity first needs this phone in your home Wi-Fi: the models (about 0.2–2 GB) are downloaded from the internet once, and all your Trinity phones talk to each other over this Wi-Fi.")
+        Section("Status") {
+            Text(if (net.lan) "✓ Connected to Wi-Fi ${net.lanAddresses.joinToString().let { if (it.isNotEmpty()) "($it)" else "" }}" else "✗ Not connected to Wi-Fi",
+                color = if (net.lan) Color(0xFF55E39B) else Color(0xFFFF6B6B))
+            Text(
+                when { online -> "✓ Internet works (model server reachable)"; probe == "checking" -> "… checking internet access"; else -> "✗ No internet: $probe" },
+                color = when { online -> Color(0xFF55E39B); probe == "checking" -> TextDim; else -> Color(0xFFFF6B6B) },
+            )
+        }
+        SecondaryButton("Open Wi-Fi settings") {
+            val i = if (Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) else Intent(Settings.ACTION_WIFI_SETTINGS)
+            runCatching { ctx.startActivity(i) }.onFailure { runCatching { ctx.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } }
+        }
+        SecondaryButton("Check again") { rt.net.refresh(); round++ }
+        PrimaryButton("Next", enabled = online && net.lan) { onNext() }
+        if (!online && net.lan) {
+            Hint("Without internet you can still set up and pair this phone; the downloads then wait and start by themselves as soon as the internet works.")
+            SecondaryButton("Continue without internet") { onNext() }
+        }
+        if (online && !net.lan) Hint("This phone is online over mobile data only. Connect it to the same Wi-Fi as your other Trinity phones.")
+    }
+}
+
+/** Last page of setup: the web address of the system and the model downloads, with retry. */
+@Composable
+private fun ReadyStep(onFinish: () -> Unit) {
+    val rt = TrinityApp.runtime
+    val ctx = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) { TrinityService.start(ctx) }
+    Page("Trinity is ready") {
+        Hint("Configure everything – personality, models, MCP tools, every device – from any computer or phone in your network:")
+        WebAddressCard()
+        Section("Downloads") { DownloadList() }
+        PrimaryButton("Open Trinity") { onFinish() }
     }
 }
 
@@ -180,7 +234,18 @@ private fun JoinStep(onBack: () -> Unit, onJoined: () -> Unit) {
     var code by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val net by rt.net.state.collectAsState()
+    var sweeping by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(Unit) { rt.cluster.start() }
+    // mDNS can be filtered by routers: also ask every address of this network directly, every 20 s
+    androidx.compose.runtime.LaunchedEffect(net.lanAddresses) {
+        while (true) {
+            sweeping = true
+            runCatching { rt.discovery.sweep((net.lanAddresses + DeviceProbe.ipv4Addresses()).distinct()) }
+            sweeping = false
+            kotlinx.coroutines.delay(20_000)
+        }
+    }
 
     fun doJoin(hosts: List<String>, port: Int, mode: String, secret: ByteArray) {
         busy = true; error = null
@@ -197,18 +262,28 @@ private fun JoinStep(onBack: () -> Unit, onJoined: () -> Unit) {
         else doJoin(inv.hosts, inv.port, "qr", inv.token)
     }
 
+    val ctx = LocalContext.current
+    fun launchScan() = scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the Trinity pairing code"))
+    val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchScan() else error = "Camera permission denied – allow it in Android settings, or use the 6-digit code below."
+    }
+
     Page("Join a system", onBack = onBack) {
+        if (!net.lan) Text("This phone is not connected to Wi-Fi. Connect it to the same Wi-Fi as your other Trinity phone.", color = Color(0xFFFF6B6B))
+        else Hint("This phone: ${net.lanAddresses.joinToString()}")
         Section("Scan the QR code") {
             Hint("On a device that is already part of your Trinity system: long-press the eyes → Add device.")
             PrimaryButton("Scan QR code", enabled = !busy) {
-                scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the Trinity pairing code"))
+                if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) launchScan()
+                else camPerm.launch(android.Manifest.permission.CAMERA)
             }
         }
         Section("Or use the 6-digit code") {
-            val systems = found.values.filter { it.systemTag.isNotEmpty() }.distinctBy { it.deviceId }
-            if (systems.isEmpty()) Hint("Searching the network for Trinity devices…")
+            val systems = found.values.filter { it.systemTag.isNotEmpty() }.distinctBy { it.deviceId.ifEmpty { it.host } }
+            if (systems.isEmpty()) Hint(if (sweeping) "Searching the network for Trinity devices…" else "No Trinity device found in this network yet. Open \"Add device\" on the other phone, or type its address below.")
+            else Hint("Tap your device, then enter the code shown on it:")
             systems.forEach { d ->
-                Text("${d.deviceName} · ${d.systemName}${if (d.coordinator) " (coordinator)" else ""} · ${d.host}",
+                Text("${d.deviceName} · ${d.systemName}${if (d.coordinator) " (coordinator)" else ""}${if (d.pairing) " · ready to pair" else ""} · ${d.host}",
                     color = if (host == d.host) Accent else Color.White,
                     modifier = Modifier.fillMaxWidth().clickable { host = d.host }.padding(vertical = 6.dp))
             }

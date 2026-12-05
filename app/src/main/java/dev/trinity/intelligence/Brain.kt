@@ -26,7 +26,62 @@ class Brain(
     private val llama: LlamaRuntime,
     private val effectiveRoles: () -> Set<Role>,
     private val ensureLocalModel: suspend () -> Boolean,
+    /** Enabled MCP servers as (id, url, token). */
+    private val mcpServers: () -> List<Triple<String, String, String>> = { emptyList() },
 ) {
+    private var toolCache: Pair<Long, List<McpTool>> = 0L to emptyList()
+    private var toolCacheKey = ""
+
+    /** Tools of all enabled MCP servers, cached for 5 minutes; unreachable servers are skipped. */
+    suspend fun mcpTools(): List<McpTool> {
+        val servers = mcpServers()
+        if (servers.isEmpty()) return emptyList()
+        val key = servers.joinToString { "${it.first}${it.second}" }
+        if (key == toolCacheKey && System.currentTimeMillis() - toolCache.first < 300_000) return toolCache.second
+        val all = servers.flatMap { (id, url, token) ->
+            runCatching { McpClient.get(id, url, token).listTools() }
+                .onFailure { TLog.w("Brain", "MCP server $url: ${it.message}"); McpClient.forget(id) }.getOrDefault(emptyList())
+        }
+        toolCache = System.currentTimeMillis() to all
+        toolCacheKey = key
+        return all
+    }
+
+    /**
+     * Tool-using answer: lets the model call MCP tools (up to 4 rounds), then returns the final text.
+     * Used when this device answers itself (local llama-server with --jinja, or an external endpoint).
+     */
+    private suspend fun answerWithTools(baseUrl: String, model: String, apiKey: String?, messages: List<ChatMessage>, tools: List<McpTool>, maxTokens: Int, onDelta: suspend (String) -> Unit): String {
+        val servers = mcpServers()
+        val serverIndex = servers.mapIndexed { i, s -> s.first to i }.toMap()
+        val byName = tools.associateBy { McpClient.toolName(serverIndex[it.serverId] ?: 0, it.name) }
+        val toolsJson = org.json.JSONArray().apply { tools.forEach { put(McpClient.toOpenAi(it, serverIndex[it.serverId] ?: 0)) } }
+        val msgs = org.json.JSONArray().apply { messages.forEach { put(org.json.JSONObject().put("role", it.role).put("content", it.content)) } }
+        repeat(4) { round ->
+            val m = ChatClient.complete(baseUrl, model, msgs, if (round < 3) toolsJson else null, apiKey, maxTokens)
+            val calls = m.optJSONArray("tool_calls")
+            if (calls == null || calls.length() == 0) {
+                val text = m.optString("content").takeIf { it != "null" }.orEmpty()
+                if (text.isNotEmpty()) onDelta(text)
+                return text
+            }
+            msgs.put(org.json.JSONObject().put("role", "assistant").put("content", m.optString("content").takeIf { it != "null" }.orEmpty()).put("tool_calls", calls))
+            for (i in 0 until calls.length()) {
+                val call = calls.getJSONObject(i)
+                val fn = call.getJSONObject("function")
+                val tool = byName[fn.getString("name")]
+                val result = if (tool == null) "Unknown tool ${fn.getString("name")}" else runCatching {
+                    val (_, url, token) = servers.first { it.first == tool.serverId }
+                    val args = runCatching { org.json.JSONObject(fn.optString("arguments").ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+                    TLog.i("Brain", "MCP tool ${tool.name}")
+                    McpClient.get(tool.serverId, url, token).callTool(tool.name, args)
+                }.getOrElse { "Tool failed: ${it.message}" }
+                msgs.put(org.json.JSONObject().put("role", "tool").put("tool_call_id", call.optString("id")).put("content", result.take(4000)))
+            }
+        }
+        return ""
+    }
+
     val active = AtomicInteger(0)
     @Volatile var lastTokensPerSecond = 0f; private set
     @Volatile var lastSource = ""; private set
@@ -40,7 +95,8 @@ class Brain(
             "\nYour name is ${s.assistantName}. Default language: $lang." +
             "\nCurrent local date and time: $now." +
             "\nThe user is talking to you through the device \"${c.deviceName}\"" + (if (c.room.isNotBlank()) " in the room \"${c.room}\"." else ".") +
-            "\nYou cannot control smart-home devices yet; say so honestly if asked."
+            (if (s.mcpServers.any { it.enabled }) "\nYou can use the provided tools (for example smart-home control) when the user asks for something they can do; otherwise answer directly."
+            else "\nYou cannot control smart-home devices yet (no tools are connected); say so honestly if asked.")
     }
 
     fun buildMessages(userText: String): List<ChatMessage> {
@@ -72,14 +128,19 @@ class Brain(
         val messages = buildMessages(userText)
         val maxTokens = 220
         val roles = effectiveRoles()
+        val tools = runCatching { mcpTools() }.getOrDefault(emptyList())
         val text: String = when {
             c.inference == "external" && c.externalBaseUrl.isNotBlank() -> {
                 lastSource = "external"
-                ChatClient.stream(c.externalBaseUrl, c.externalModel, messages, SecretBox.openString(c.externalApiKeyEnc), maxTokens, 0.7f, onDelta).text
+                if (tools.isNotEmpty()) answerWithTools(c.externalBaseUrl, c.externalModel, SecretBox.openString(c.externalApiKeyEnc), messages, tools, maxTokens, onDelta)
+                else ChatClient.stream(c.externalBaseUrl, c.externalModel, messages, SecretBox.openString(c.externalApiKeyEnc), maxTokens, 0.7f, onDelta).text
             }
             c.inference != "cluster" && Role.INFERENCE_WORKER in roles && llama.state.value.ready -> {
                 lastSource = "local"
-                serveLocal(messages, maxTokens, onDelta).text
+                if (tools.isNotEmpty()) {
+                    active.incrementAndGet()
+                    try { answerWithTools(llama.baseUrl, llama.state.value.modelId, null, messages, tools, maxTokens, onDelta) } finally { active.decrementAndGet() }
+                } else serveLocal(messages, maxTokens, onDelta).text
             }
             cluster.canUseCluster && (cluster.otherInferenceOnline() || llama.state.value.ready) -> {
                 lastSource = "cluster"

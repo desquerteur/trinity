@@ -70,14 +70,58 @@ fun SettingsScreen(onBack: () -> Unit) {
                 val installed = ModelCatalog.isInstalled(ctx, m)
                 val st = downloads[m.id]
                 Row(Modifier.fillMaxWidth()) {
-                    Text(m.title, color = Color.White, modifier = Modifier.weight(1f))
+                    Text(m.title + if (m.custom) " (own)" else "", color = Color.White, modifier = Modifier.weight(1f))
                     Text(
-                        when { installed -> "installed · delete"; st != null && st.phase != "error" -> "${(st.fraction * 100).toInt()} %"; else -> "download" },
+                        when {
+                            installed -> "installed · delete"
+                            st != null && st.phase == "waiting" -> "waiting · retry"
+                            st != null && st.phase == "error" -> "failed · retry"
+                            st != null -> "${(st.fraction * 100).toInt()} %"
+                            else -> "download"
+                        },
                         color = Accent,
-                        modifier = Modifier.clickable { if (installed) rt.downloader.delete(m) else rt.downloader.ensure(m) },
+                        modifier = Modifier.clickable { if (installed) rt.downloader.delete(m) else if (st != null && st.phase in setOf("error", "waiting")) rt.downloader.retryAll() else rt.downloader.ensure(m) },
                     )
                 }
+                if (m.custom) Text("remove from system", color = TextDim, fontSize = androidx.compose.ui.unit.TextUnit(12f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    modifier = Modifier.clickable { rt.downloader.delete(m); setSys { s -> s.copy(customModels = s.customModels.filter { it.id != m.id }) } })
             }
+            downloads.values.firstOrNull { it.phase == "error" || it.phase == "waiting" }?.let { Text("${ModelCatalog.byId(it.id)?.title ?: it.id}: ${it.error}", color = Color(0xFFFF6B6B)) }
+        }
+        Section("Your own models") {
+            Hint("Add a GGUF model for llama.cpp (language model) or a whisper.cpp ggml model (speech recognition). By URL, every phone downloads it; an imported file is copied from this phone to the others over the Wi-Fi. Then select it above.")
+            var kind by remember { mutableStateOf("LLM") }
+            Choice(listOf("LLM" to "Language model (GGUF)", "STT" to "Speech recognition (whisper ggml .bin)"), kind) { kind = it }
+            var url by remember { mutableStateOf("") }
+            var title by remember { mutableStateOf("") }
+            var msg by remember { mutableStateOf<String?>(null) }
+            OutlinedTextField(url, { url = it.trim() }, label = { Text("Download URL (https://…)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(title, { title = it }, label = { Text("Name (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            SecondaryButton("Add by URL", enabled = url.startsWith("http")) {
+                scope.launch { val id = rt.web.addCustom(kind, title.trim(), url); ModelCatalog.byId(id)?.let { rt.downloader.ensure(it) }; msg = "Added. Select it above to use it."; url = ""; title = "" }
+            }
+            val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    val name = runCatching {
+                        ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    }.getOrNull() ?: "model.bin"
+                    msg = "Importing $name …"
+                    rt.scope.launch {
+                        msg = runCatching {
+                            rt.web.importModel(kind, name.replace(Regex("[^A-Za-z0-9._-]"), "_")) { ctx.contentResolver.openInputStream(uri) ?: error("cannot open file") }
+                            "Imported $name. Select it above to use it."
+                        }.getOrElse { "Import failed: ${it.message}" }
+                    }
+                }
+            }
+            SecondaryButton("Import a file from this phone") { pick.launch(arrayOf("*/*")) }
+            msg?.let { Hint(it) }
+        }
+        WebAddressCard(showQr = false)
+        Section("MCP tools (all devices)") {
+            Hint("MCP servers give the assistant tools, e.g. Home Assistant (http://homeassistant.local:8123/api/mcp with a long-lived token). Manage them in the web interface; configured here:")
+            if (sys.mcpServers.isEmpty()) Hint("none")
+            sys.mcpServers.forEach { Text("${if (it.enabled) "●" else "○"} ${it.name} · ${it.url}", color = Color.White) }
         }
         Section("Inference source (this device)") {
             Choice(
@@ -137,7 +181,13 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
         Section("System") {
             Hint("${cfg.systemName} · device id ${cfg.deviceId}")
-            SecondaryButton("Leave this Trinity system") { scope.launch { rt.cluster.leave() } }
+            var confirm by remember { mutableStateOf(false) }
+            if (!confirm) SecondaryButton("Leave this Trinity system") { confirm = true }
+            else {
+                Hint("This phone forgets the system, its key and its role and returns to setup, where you can create or join a system again. The other phones keep running.")
+                PrimaryButton("Yes, leave the system") { rt.scope.launch(kotlinx.coroutines.Dispatchers.Main) { rt.leaveSystem(); onBack() } }
+                SecondaryButton("Cancel") { confirm = false }
+            }
         }
         Section("About") {
             Hint("Trinity ${BuildConfig.VERSION_NAME} · GPL-3.0-or-later. Built on llama.cpp, whisper.cpp, Piper voices (via sherpa-onnx and piper-phonemize/espeak-ng), microWakeWord (code from Ava), ideas and code from DistAI. Full notices: THIRD_PARTY_NOTICES.md in the repository.")

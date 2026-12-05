@@ -116,8 +116,10 @@ fun Home(onNavigate: (String) -> Unit) {
             val pending = downloads.values.filter { it.phase != "done" }
             pending.forEach { d ->
                 val title = ModelCatalog.byId(d.id)?.title ?: d.id
-                if (d.phase == "error") Text("Download failed: $title – ${d.error}", color = Color(0xFFFF6B6B), fontSize = 12.sp)
-                else {
+                if (d.phase == "error" || d.phase == "waiting") {
+                    Text((if (d.phase == "error") "Download failed: " else "Download waiting: ") + "$title – ${d.error}", color = if (d.phase == "error") Color(0xFFFF6B6B) else Color(0xFFFFC857), fontSize = 12.sp, textAlign = TextAlign.Center)
+                    TextButton({ rt.net.refresh(); rt.downloader.retryAll() }) { Text("Retry now", color = Accent, fontSize = 12.sp) }
+                } else {
                     Text("${d.phase.replaceFirstChar { it.uppercase() }} $title  ${(d.fraction * 100).toInt()} %", color = TextDim, fontSize = 12.sp)
                     LinearProgressIndicator(progress = { d.fraction }, modifier = Modifier.widthIn(max = 320.dp))
                 }
@@ -152,6 +154,7 @@ private fun Menu(onClose: () -> Unit, onNavigate: (String) -> Unit) {
             TextButton({ rt.store.updateAsync { it.copy(muted = !it.muted) } }) { Text(if (cfg.muted) "Unmute microphone" else "Mute microphone", color = Accent) }
             TextButton({ onNavigate("cluster") }) { Text("Devices & cluster", color = Accent) }
             TextButton({ onNavigate("add") }) { Text("Add device", color = Accent) }
+            Text("Web: ${rt.web.urls().first}", color = TextDim, fontSize = 12.sp)
             val upd by rt.updates.state.collectAsState()
             TextButton({ onNavigate("settings") }) { Text(if (upd.offer != null) "Settings · update available" else "Settings", color = Accent) }
             TextButton({ onNavigate("log") }) { Text("Diagnostics", color = Accent) }

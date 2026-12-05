@@ -1,0 +1,298 @@
+package dev.trinity.web
+
+import dev.trinity.TrinityRuntime
+import dev.trinity.cluster.CLUSTER_PORT
+import dev.trinity.cluster.Crypto
+import dev.trinity.core.CustomModel
+import dev.trinity.core.McpServer
+import dev.trinity.core.SecretBox
+import dev.trinity.core.TLog
+import dev.trinity.intelligence.McpClient
+import dev.trinity.models.ModelCatalog
+import dev.trinity.models.ModelKind
+import dev.trinity.models.ModelSpec
+import dev.trinity.voice.wakeword.WakeWordCatalog
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.RoutingCall
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.utils.io.jvm.javaio.toInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/**
+ * Local web UI (served by every device on :47800, by the coordinator also as http://trinity.local)
+ * and its JSON API: system-wide settings go through the cluster (coordinator applies and pushes
+ * them to all members), device settings apply to the device serving the page.
+ */
+class WebApi(private val rt: TrinityRuntime) {
+
+    fun install(r: Routing) = with(r) {
+        get("/") { call.respondBytes(page(), ContentType.Text.Html) }
+        get("/index.html") { call.respondBytes(page(), ContentType.Text.Html) }
+
+        get("/api/state") { guarded { ok(state()) } }
+        get("/api/log") { guarded { ok(JSONObject().put("lines", JSONArray(dev.trinity.core.TLog.lines.value.takeLast(300)))) } }
+
+        post("/api/system") {
+            guarded {
+                val b = body()
+                rt.cluster.updateSystemConfig { s ->
+                    s.copy(
+                        assistantName = b.optString("assistantName", s.assistantName).trim().ifBlank { s.assistantName },
+                        personality = b.optString("personality", s.personality).ifBlank { s.personality },
+                        language = b.optString("language", s.language).takeIf { it in setOf("de", "en") } ?: s.language,
+                        voiceId = b.optString("voiceId", s.voiceId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.TTS } ?: s.voiceId,
+                        wakeWord = b.optString("wakeWord", s.wakeWord),
+                        llmModelId = b.optString("llmModelId", s.llmModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.LLM } ?: s.llmModelId,
+                        sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
+                        memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
+                    )
+                }
+                ok(JSONObject())
+            }
+        }
+
+        post("/api/pin") {
+            guarded {
+                val pin = body().optString("pin").trim()
+                rt.cluster.updateSystemConfig { it.copy(webPinHash = if (pin.isEmpty()) "" else pinHash(pin)) }
+                ok(JSONObject().put("pinSet", pin.isNotEmpty()))
+            }
+        }
+
+        post("/api/device") {
+            guarded {
+                val b = body()
+                rt.store.update { c ->
+                    c.copy(
+                        deviceName = b.optString("deviceName", c.deviceName).trim().ifBlank { c.deviceName },
+                        room = b.optString("room", c.room).trim(),
+                        inference = b.optString("inference", c.inference).takeIf { it in setOf("auto", "local", "cluster", "external") } ?: c.inference,
+                        externalBaseUrl = b.optString("externalBaseUrl", c.externalBaseUrl).trim(),
+                        externalModel = b.optString("externalModel", c.externalModel).trim(),
+                        externalApiKeyEnc = b.optString("externalApiKey", "").trim().let { if (it.isEmpty()) c.externalApiKeyEnc else if (it == "-") "" else SecretBox.sealString(it) },
+                        portableMode = if (b.has("portableMode")) b.getBoolean("portableMode") else c.portableMode,
+                        muted = if (b.has("muted")) b.getBoolean("muted") else c.muted,
+                        wakeSensitivity = if (b.has("wakeSensitivity")) b.getDouble("wakeSensitivity").toFloat().coerceIn(-0.2f, 0.2f) else c.wakeSensitivity,
+                        speechRate = if (b.has("speechRate")) b.getDouble("speechRate").toFloat().coerceIn(0.6f, 1.6f) else c.speechRate,
+                        followUpSeconds = if (b.has("followUpSeconds")) b.getInt("followUpSeconds").coerceIn(0, 30) else c.followUpSeconds,
+                        remoteHosts = b.optJSONArray("remoteHosts")?.let { a -> (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() } } ?: c.remoteHosts,
+                        updateChannel = b.optString("updateChannel", c.updateChannel).takeIf { it in setOf("prerelease", "stable") } ?: c.updateChannel,
+                    )
+                }
+                rt.cluster.nudge()
+                ok(JSONObject())
+            }
+        }
+
+        post("/api/models/custom") {
+            guarded {
+                val b = body()
+                val url = b.optString("url").trim()
+                val kind = b.optString("kind", "LLM").uppercase()
+                require(url.startsWith("https://") || url.startsWith("http://")) { "URL must start with http:// or https://" }
+                require(kind == "LLM" || kind == "STT") { "kind must be LLM or STT" }
+                val id = addCustom(kind, b.optString("title").trim(), url, b.optString("sha256").trim().lowercase(), b.optLong("sizeBytes", 0))
+                ok(JSONObject().put("id", id))
+            }
+        }
+
+        post("/api/models/custom/delete") {
+            guarded {
+                val id = body().optString("id")
+                ModelCatalog.byId(id)?.takeIf { it.custom }?.let { rt.downloader.delete(it) }
+                rt.cluster.updateSystemConfig { s -> s.copy(customModels = s.customModels.filter { it.id != id }) }
+                ok(JSONObject())
+            }
+        }
+
+        post("/api/models/upload") {
+            guarded {
+                val kind = call.request.queryParameters["kind"].orEmpty().uppercase().ifBlank { "LLM" }
+                val name = call.request.queryParameters["name"].orEmpty().substringAfterLast('/').substringAfterLast('\\')
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "model.bin" }
+                require(kind == "LLM" || kind == "STT") { "kind must be LLM or STT" }
+                val id = importModel(kind, name) { call.receiveChannel().toInputStream() }
+                ok(JSONObject().put("id", id))
+            }
+        }
+
+        post("/api/models/download") { guarded { ModelCatalog.byId(body().optString("id"))?.let { rt.downloader.ensure(it) } ?: error("unknown model"); ok(JSONObject()) } }
+        post("/api/models/delete") { guarded { ModelCatalog.byId(body().optString("id"))?.let { rt.downloader.delete(it) } ?: error("unknown model"); ok(JSONObject()) } }
+        post("/api/models/retry") { guarded { rt.downloader.retryAll(); ok(JSONObject()) } }
+
+        post("/api/mcp") {
+            guarded {
+                val arr = body().optJSONArray("servers") ?: JSONArray()
+                val old = rt.store.current.system.mcpServers.associateBy { it.id }
+                val next = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    val id = o.optString("id").ifBlank { UUID.randomUUID().toString().take(8) }
+                    val url = o.optString("url").trim()
+                    require(url.startsWith("http://") || url.startsWith("https://")) { "MCP URL must start with http:// or https://" }
+                    val tok = if (o.isNull("token")) "" else o.optString("token")
+                    McpClient.forget(id)
+                    McpServer(
+                        id = id, name = o.optString("name").trim().ifBlank { url.substringAfter("://").substringBefore('/') }, url = url,
+                        enabled = o.optBoolean("enabled", true),
+                        tokenEnc = when (tok) { "" -> old[id]?.tokenEnc ?: ""; "-" -> ""; else -> rt.cluster.sealShared(tok) },
+                    )
+                }
+                rt.cluster.updateSystemConfig { it.copy(mcpServers = next) }
+                ok(JSONObject())
+            }
+        }
+
+        get("/api/mcp/tools") {
+            guarded {
+                val id = call.request.queryParameters["id"].orEmpty()
+                val s = rt.store.current.system.mcpServers.firstOrNull { it.id == id } ?: error("unknown server")
+                McpClient.forget(id)
+                val tools = McpClient.get(s.id, s.url, rt.cluster.openShared(s.tokenEnc)).listTools()
+                ok(JSONObject().put("tools", JSONArray().apply { tools.forEach { put(JSONObject().put("name", it.name).put("description", it.description)) } }))
+            }
+        }
+
+        post("/api/chat") {
+            guarded {
+                val text = body().optString("text").trim()
+                require(text.isNotEmpty()) { "empty message" }
+                val answer = rt.brain.answer(text, {}, {})
+                ok(JSONObject().put("answer", answer).put("source", rt.brain.lastSource))
+            }
+        }
+
+        post("/api/update/check") { guarded { rt.updates.check(manual = true); ok(JSONObject()) } }
+        post("/api/update/install") { guarded { rt.updates.downloadAndInstall(); ok(JSONObject()) } }
+    }
+
+    // ------------------------------------------------------------------ actions shared with the app UI
+
+    /** Adds a model by URL for the whole system; returns its id. */
+    suspend fun addCustom(kind: String, title: String, url: String, sha256: String = "", size: Long = 0): String {
+        val id = ModelCatalog.customId(url)
+        val m = CustomModel(id, kind, title.ifBlank { url.substringAfterLast('/').substringBefore('?') }, url, sha256, size)
+        rt.cluster.updateSystemConfig { s -> s.copy(customModels = s.customModels.filter { it.id != id } + m) }
+        ModelCatalog.setCustom(rt.store.current.system.customModels)
+        TLog.i("Web", "custom $kind model added: ${m.title}")
+        return id
+    }
+
+    /** Imports a model file on this device and shares it with the others over the LAN. */
+    suspend fun importModel(kind: String, name: String, open: suspend () -> java.io.InputStream): String {
+        val url = ModelSpec.PEER_SCHEME + "${rt.store.current.deviceId.take(6)}-$name"
+        val id = ModelCatalog.customId(url)
+        val spec = ModelSpec(id, ModelKind.valueOf(kind), name, url, 0, "", "user-supplied", custom = true)
+        val input = open()
+        val file = withContext(Dispatchers.IO) { input.use { rt.downloader.importFile(spec, it) } }
+        val m = CustomModel(id, kind, name, url, sha256 = java.io.File(file.path + ".verified").readText().trim(), sizeBytes = file.length())
+        rt.cluster.updateSystemConfig { s -> s.copy(customModels = s.customModels.filter { it.id != id } + m) }
+        ModelCatalog.setCustom(rt.store.current.system.customModels)
+        TLog.i("Web", "imported $kind model $name (${file.length() / 1048576} MB)")
+        return id
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private var pageCache: ByteArray? = null
+    private fun page(): ByteArray = pageCache ?: runCatching { rt.context.assets.open("web/index.html").use { it.readBytes() } }
+        .getOrElse { "<h1>Trinity</h1><p>Web UI missing in this build.</p>".toByteArray() }.also { pageCache = it }
+
+    private suspend fun RoutingCall.bodyText() = runCatching { receiveText() }.getOrDefault("")
+
+    private suspend fun io.ktor.server.routing.RoutingContext.body(): JSONObject =
+        call.bodyText().let { if (it.isBlank()) JSONObject() else JSONObject(it) }
+
+    private suspend fun io.ktor.server.routing.RoutingContext.guarded(block: suspend io.ktor.server.routing.RoutingContext.() -> JSONObject) {
+        val hash = rt.store.current.system.webPinHash
+        if (hash.isNotEmpty()) {
+            val pin = call.request.headers["X-Trinity-Pin"] ?: call.request.queryParameters["pin"] ?: ""
+            if (pinHash(pin) != hash) {
+                call.respondText(JSONObject().put("ok", false).put("error", "PIN required").toString(), ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                return
+            }
+        }
+        val res = runCatching { block() }
+        val out = res.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: it.javaClass.simpleName) }
+        call.respondText(out.toString(), ContentType.Application.Json, if (res.isSuccess) HttpStatusCode.OK else HttpStatusCode.BadRequest)
+    }
+
+    private fun ok(o: JSONObject) = o.put("ok", true)
+
+    private fun pinHash(pin: String) = Crypto.sha256("trinity-web:$pin".toByteArray()).joinToString("") { "%02x".format(it) }
+
+    fun urls(): Pair<String, String> {
+        val ip = rt.net.state.value.lanAddresses.firstOrNull() ?: dev.trinity.core.DeviceProbe.primaryIp() ?: "127.0.0.1"
+        val suffix = if (rt.cluster.port80) "" else ":$CLUSTER_PORT"
+        return "http://$ip$suffix/" to "http://${LOCAL_NAME}$suffix/"
+    }
+
+    private fun state(): JSONObject {
+        val c = rt.store.current
+        val s = c.system
+        val v = rt.cluster.view.value
+        val (webUrl, localName) = urls()
+        val net = rt.net.state.value
+        val upd = rt.updates.state.value
+        val downloads = rt.downloader.states.value
+        return JSONObject()
+            .put("device", JSONObject().put("deviceId", c.deviceId).put("deviceName", c.deviceName).put("room", c.room)
+                .put("isCoordinator", v.isCoordinator).put("versionName", rt.updates.versionName).put("versionCode", rt.updates.versionCode)
+                .put("addresses", JSONArray(net.lanAddresses.ifEmpty { dev.trinity.core.DeviceProbe.ipv4Addresses() }))
+                .put("webUrl", webUrl).put("localName", localName))
+            .put("system", JSONObject().put("version", s.version).put("assistantName", s.assistantName).put("personality", s.personality)
+                .put("language", s.language).put("voiceId", s.voiceId).put("wakeWord", s.wakeWord).put("llmModelId", s.llmModelId)
+                .put("sttModelId", s.sttModelId).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)
+                .put("pinSet", s.webPinHash.isNotEmpty()))
+            .put("cluster", JSONObject().put("paired", v.paired).put("systemName", v.systemName).put("term", v.term)
+                .put("coordinatorId", v.coordinatorId ?: "").put("connected", v.connected).put("lastEvent", v.lastEvent)
+                .put("members", JSONArray().apply {
+                    v.members.forEach { m ->
+                        val st = m.status
+                        put(JSONObject().put("deviceId", m.deviceId).put("name", m.name).put("room", m.room).put("online", m.online)
+                            .put("roles", JSONArray(m.roles.map { it.name }))
+                            .put("webUrl", st.addresses.firstOrNull()?.let { "http://$it:$CLUSTER_PORT/" } ?: "")
+                            .put("status", JSONObject().put("model", st.model).put("androidSdk", st.androidSdk).put("cores", st.cores)
+                                .put("ramTotalMb", st.ramTotalMb).put("ramFreeMb", st.ramFreeMb).put("storageFreeMb", st.storageFreeMb)
+                                .put("batteryPercent", st.batteryPercent).put("charging", st.charging).put("temperatureC", st.temperatureC.toDouble())
+                                .put("llmModel", st.llmModel).put("llmReady", st.llmReady).put("sttReady", st.sttReady).put("ttsReady", st.ttsReady)
+                                .put("tokensPerSecond", st.tokensPerSecond.toDouble()).put("activeRequests", st.activeRequests).put("draining", st.draining)
+                                .put("addresses", JSONArray(st.addresses)).put("appVersionName", st.appVersionName)))
+                    }
+                }))
+            .put("models", JSONArray().apply {
+                ModelCatalog.all.forEach { m ->
+                    put(JSONObject().put("id", m.id).put("kind", m.kind.name).put("title", m.title).put("sizeBytes", m.sizeBytes).put("ramMb", m.ramMb)
+                        .put("language", m.language).put("custom", m.custom).put("installed", ModelCatalog.isInstalled(rt.context, m)).put("url", m.url))
+                }
+            })
+            .put("downloads", JSONArray().apply {
+                downloads.values.forEach { d -> put(JSONObject().put("id", d.id).put("phase", d.phase).put("bytes", d.bytes).put("total", d.total).put("error", d.error ?: "")) }
+            })
+            .put("wakeWords", JSONArray().apply { WakeWordCatalog.list(rt.context).forEach { put(JSONObject().put("id", it.id).put("phrase", it.phrase)) } })
+            .put("mcp", JSONArray().apply {
+                s.mcpServers.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url).put("enabled", it.enabled).put("hasToken", it.tokenEnc.isNotEmpty())) }
+            })
+            .put("deviceSettings", JSONObject().put("inference", c.inference).put("externalBaseUrl", c.externalBaseUrl).put("externalModel", c.externalModel)
+                .put("hasExternalKey", c.externalApiKeyEnc.isNotEmpty()).put("portableMode", c.portableMode).put("muted", c.muted)
+                .put("wakeSensitivity", c.wakeSensitivity.toDouble()).put("speechRate", c.speechRate.toDouble()).put("followUpSeconds", c.followUpSeconds)
+                .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", c.updateChannel).put("room", c.room).put("deviceName", c.deviceName))
+            .put("update", JSONObject().put("current", rt.updates.versionName).put("phase", upd.phase).put("message", upd.message)
+                .put("offer", upd.offer?.let { JSONObject().put("versionName", it.versionName).put("notes", it.notes) } ?: JSONObject.NULL))
+            .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", ""))
+    }
+
+    companion object {
+        const val LOCAL_NAME = "trinity.local"
+    }
+}

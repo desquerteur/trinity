@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Trinity</title>
+<style>
+:root{--bg:#000;--s1:#12161A;--s2:#1B2126;--ln:#28313A;--t:#fff;--d:#8A96A0;--a:#5EE7FF;--e:#FF6B6B}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--a)}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--s1);border-bottom:1px solid var(--s2);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+header h1{font-size:18px;margin:0;font-weight:700}
+header h1 small{color:var(--a);font-weight:600;margin-left:6px}
+header .sub{color:var(--d);font-size:13px}
+.hl{flex:1;min-width:200px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--d);display:inline-block;flex:none}
+.dot.on{background:var(--a);box-shadow:0 0 8px var(--a)}
+.dot.off{background:var(--e)}
+.dot.coord{outline:2px solid var(--a);outline-offset:2px}
+nav{display:flex;gap:6px;overflow-x:auto;padding:10px 16px;scrollbar-width:none}
+nav button{background:var(--s1);color:var(--d);font-weight:500;white-space:nowrap}
+nav button.act{background:var(--s2);color:var(--a)}
+main{max-width:1100px;margin:0 auto;padding:4px 16px 40px}
+section h2{font-size:17px;margin:8px 0 12px}
+.card{background:var(--s1);border-radius:14px;padding:16px;margin-bottom:14px}
+.card h3{margin:0 0 8px;font-size:15px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
+.grid .card{margin:0}
+label{display:block;margin:12px 0 4px;color:var(--d);font-size:13px}
+input,select,textarea{width:100%;background:var(--s2);color:var(--t);border:1px solid var(--ln);border-radius:10px;padding:9px 11px;font:inherit}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--a)}
+textarea{min-height:120px;resize:vertical}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--a);margin:0 8px 0 0}
+input[type=range]{padding:0;accent-color:var(--a)}
+.chk{display:flex;align-items:center;color:var(--t);font-size:15px;margin:12px 0 4px;cursor:pointer}
+button{background:var(--a);color:#000;border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+button.sec{background:var(--s2);color:var(--t)}
+button.danger{background:transparent;color:var(--e);border:1px solid var(--e)}
+button.sm{padding:5px 10px;font-size:13px}
+button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+@media(max-width:560px){.two{grid-template-columns:1fr}}
+.dim{color:var(--d)}.small{font-size:13px}.err{color:var(--e)}
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;border:1px solid var(--a);color:var(--a);margin-left:6px;vertical-align:middle}
+.badge.g{border-color:var(--d);color:var(--d)}
+.flag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:6px;background:var(--s2);color:var(--d);margin-right:4px}
+.flag.on{color:#000;background:var(--a)}
+dl.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:10px 0 0;font-size:13px}
+dl.kv dt{color:var(--d)}dl.kv dd{margin:0;word-break:break-word}
+.url{font-size:20px;font-weight:700;word-break:break-all}
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--s2);vertical-align:middle}
+th{color:var(--d);font-weight:500;font-size:12px}
+.bar{height:6px;background:var(--s2);border-radius:3px;overflow:hidden;min-width:80px;margin-top:4px}
+.bar>i{display:block;height:100%;background:var(--a);transition:width .3s}
+.mrow{background:var(--s2);border-radius:12px;padding:12px;margin-bottom:10px}
+.mrow input{background:var(--s1)}
+.mout{font-size:13px;margin-top:8px}
+pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;white-space:pre-wrap;word-break:break-all;max-height:70vh;overflow:auto;margin:0}
+.chat{display:flex;flex-direction:column;gap:8px;max-height:55vh;overflow:auto;margin-bottom:12px}
+.msg{padding:9px 12px;border-radius:12px;max-width:85%;white-space:pre-wrap;word-break:break-word}
+.msg.u{align-self:flex-end;background:var(--a);color:#000}
+.msg.b{align-self:flex-start;background:var(--s2)}
+.msg .src{display:block;font-size:11px;color:var(--d);margin-top:4px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--s2);border-left:4px solid var(--e);padding:10px 14px;border-radius:10px;max-width:90vw;display:none;z-index:20;box-shadow:0 6px 24px #000}
+#toast.ok{border-color:var(--a)}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;z-index:30;padding:16px}
+.modal .card{width:100%;max-width:340px}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<header>
+ <span id="hDot" class="dot" title="Connecting…"></span>
+ <div class="hl">
+  <h1><span id="hName">Assistant</span><small>Trinity</small> <span id="hSys" class="dim small"></span></h1>
+  <div class="sub" id="hDev">Connecting…</div>
+ </div>
+</header>
+<nav id="nav">
+ <button data-t="overview">Overview</button><button data-t="assistant">Assistant</button><button data-t="voice">Voice &amp; wake word</button><button data-t="models">Models</button><button data-t="mcp">MCP tools</button><button data-t="device">This device</button><button data-t="updates">Updates</button><button data-t="log">Log</button><button data-t="chat">Chat</button>
+</nav>
+<main>
+<section id="t-overview">
+ <div class="card">
+  <h3>Open Trinity on your network</h3>
+  <div class="url" id="ovLocal"></div>
+  <div class="small" id="ovWeb"></div>
+  <p class="dim small">trinity.local always points at the current coordinator, even when another phone takes over. The numeric address belongs to this phone.</p>
+  <div class="small dim" id="ovCluster"></div>
+ </div>
+ <div class="grid" id="ovMembers"></div>
+</section>
+
+<section id="t-assistant" hidden>
+ <form class="card" data-f="assistant">
+  <h3>Personality</h3>
+  <p class="dim small">Applies to all devices in the system.</p>
+  <label>Assistant name</label><input name="assistantName" maxlength="40" autocomplete="off">
+  <label>Personality</label><textarea name="personality" placeholder="You are {name}, a friendly assistant for our home. Answer briefly."></textarea>
+  <div class="dim small">Use {name} where the assistant's name should appear.</div>
+  <label>Language</label><select name="language"><option value="de">Deutsch</option><option value="en">English</option></select>
+  <label class="chk"><input type="checkbox" name="memoryEnabled">Remember facts between conversations</label>
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+ </form>
+</section>
+
+<section id="t-voice" hidden>
+ <form class="card" data-f="vsys">
+  <h3>Wake word &amp; voice</h3>
+  <p class="dim small">Applies to all devices in the system.</p>
+  <label>Wake word</label><select name="wakeWord"></select>
+  <label>Voice</label><select name="voiceId"></select>
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+ </form>
+ <form class="card" data-f="vdev">
+  <h3>This device</h3>
+  <p class="dim small">Only for the phone serving this page (<span class="jDevName"></span>).</p>
+  <label>Speech rate <span id="oRate"></span></label><input type="range" name="speechRate" data-n="f" min="0.6" max="1.6" step="0.05">
+  <label>Wake sensitivity <span id="oSens"></span></label><input type="range" name="wakeSensitivity" data-n="f" min="-0.2" max="0.2" step="0.01">
+  <div class="dim small">Higher = triggers more easily (more false alarms).</div>
+  <label>Follow-up listening (seconds, 0 = off)</label><input type="number" name="followUpSeconds" data-n="i" min="0" max="30">
+  <label class="chk"><input type="checkbox" name="muted">Microphone muted</label>
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+  <div class="small jOthers"></div>
+ </form>
+</section>
+
+<section id="t-models" hidden>
+ <form class="card" data-f="msys">
+  <h3>System models</h3>
+  <p class="dim small">Applies to all devices. Each phone downloads the selected models itself.</p>
+  <div class="two">
+   <div><label>Language model (LLM)</label><select name="llmModelId"></select></div>
+   <div><label>Speech recognition (STT)</label><select name="sttModelId"></select></div>
+  </div>
+  <label>Voice (TTS, matching the system language)</label><select name="voiceId"></select>
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+ </form>
+ <div class="card">
+  <h3>Models on this device</h3>
+  <div class="tw" id="mTable"></div>
+ </div>
+ <div class="grid">
+  <form class="card" id="customF">
+   <h3>Add your own model (URL)</h3>
+   <p class="dim small">LLM = a GGUF file for llama.cpp. STT = a whisper.cpp ggml <code>.bin</code> model. The model is added for the whole system; every phone downloads it from the URL.</p>
+   <label>Kind</label><select name="kind"><option value="LLM">LLM (GGUF)</option><option value="STT">STT (whisper ggml .bin)</option></select>
+   <label>Title</label><input name="title" required>
+   <label>Download URL</label><input name="url" type="url" required placeholder="https://…/model.gguf">
+   <label>SHA-256 (optional)</label><input name="sha256" pattern="[0-9a-fA-F]{64}" autocomplete="off">
+   <label>Size in bytes (optional)</label><input name="sizeBytes" type="number" min="0">
+   <div class="row"><button>Add model</button></div>
+  </form>
+  <form class="card" id="upF">
+   <h3>Upload a model file</h3>
+   <p class="dim small">Upload a GGUF (LLM) or whisper ggml .bin (STT) from this computer to <span class="jDevName"></span>. The other phones then copy it over the LAN. Files of 1–3 GB take a few minutes.</p>
+   <label>Kind</label><select id="upKind"><option value="LLM">LLM (GGUF)</option><option value="STT">STT (whisper ggml .bin)</option></select>
+   <label>File</label><input type="file" id="upFile" accept=".gguf,.bin">
+   <div class="bar hide" id="upBar"><i style="width:0"></i></div>
+   <div class="small dim" id="upTxt"></div>
+   <div class="row"><button id="upBtn">Upload</button><button type="button" class="sec hide" id="upCancel">Cancel</button></div>
+  </form>
+ </div>
+</section>
+
+<section id="t-mcp" hidden>
+ <div class="card">
+  <h3>MCP servers</h3>
+  <p class="dim small">MCP servers give the assistant tools it can call – lights, timers, calendars and more. Trinity uses the Streamable HTTP transport. Example: Home Assistant's MCP server at <code>http://homeassistant.local:8123/api/mcp</code> with a long-lived access token (HA profile → Security). Applies to all devices.</p>
+  <form data-f="mcp" id="mcpF">
+   <div id="mcpRows"></div>
+   <div class="row"><button type="button" class="sec" data-act="madd">+ Add server</button><button>Save servers</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+  </form>
+ </div>
+</section>
+
+<section id="t-device" hidden>
+ <form class="card" data-f="dev">
+  <h3>This device: <span class="jDevName"></span></h3>
+  <div class="small dim" id="dNet"></div>
+  <div class="two">
+   <div><label>Device name</label><input name="deviceName" maxlength="40"></div>
+   <div><label>Room</label><input name="room" maxlength="40"></div>
+  </div>
+  <label>Where answers are computed</label>
+  <label class="chk"><input type="radio" name="inference" value="auto">Auto (best available)</label>
+  <label class="chk"><input type="radio" name="inference" value="local">This phone only</label>
+  <label class="chk"><input type="radio" name="inference" value="cluster">Cluster (other phones)</label>
+  <label class="chk"><input type="radio" name="inference" value="external">External OpenAI-compatible server</label>
+  <div id="extF" class="hide">
+   <label>Base URL</label><input name="externalBaseUrl" placeholder="http://192.168.0.20:1234/v1">
+   <label>Model</label><input name="externalModel">
+   <label>API key</label><input name="externalApiKey" type="password" autocomplete="new-password">
+  </div>
+  <label class="chk"><input type="checkbox" name="portableMode">Portable mode (works away from home, without the cluster)</label>
+  <label>Remote hosts (comma separated, e.g. Tailscale IPs)</label><input name="remoteHosts" data-skip placeholder="100.64.0.2, 100.64.0.3">
+  <label>Update channel</label><select name="updateChannel"><option value="stable">Stable</option><option value="prerelease">Pre-release</option></select>
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+  <div class="small jOthers"></div>
+ </form>
+ <form class="card" id="pinF">
+  <h3>Web PIN</h3>
+  <p class="dim small">Protects this web interface on all devices. <span id="pinState"></span></p>
+  <label>New PIN</label><input id="pinNew" type="password" inputmode="numeric" autocomplete="new-password">
+  <div class="row"><button>Set PIN</button><button type="button" class="danger" data-act="pinrm">Remove PIN</button></div>
+ </form>
+</section>
+
+<section id="t-updates" hidden>
+ <div class="card">
+  <h3>App update</h3>
+  <dl class="kv" id="uInfo"></dl>
+  <div id="uOffer"></div>
+  <div class="row"><button type="button" class="sec" data-act="ucheck">Check for updates</button><button type="button" data-act="uinstall" id="uInst" disabled>Install update</button></div>
+  <p class="dim small">Install downloads the APK on <span class="jDevName"></span>; confirm Android's install dialog on the phone.</p>
+ </div>
+</section>
+
+<section id="t-log" hidden>
+ <div class="card">
+  <div class="row" style="margin:0 0 10px"><button type="button" class="sec sm" data-act="log">Refresh</button><label class="chk" style="margin:0"><input type="checkbox" id="logAuto" checked>Auto refresh</label></div>
+  <pre class="log" id="logPre">…</pre>
+ </div>
+</section>
+
+<section id="t-chat" hidden>
+ <div class="card">
+  <h3>Test chat</h3>
+  <p class="dim small">Type a request as if you had spoken it. The answer is shown here, not spoken.</p>
+  <div class="chat" id="chatLog"></div>
+  <form id="chatF" class="row" style="flex-wrap:nowrap"><input id="chatIn" autocomplete="off" placeholder="What's the weather like?"><button>Send</button></form>
+ </div>
+</section>
+</main>
+
+<div id="toast"></div>
+<div class="modal" id="pinM"><form class="card" id="pinMF"><h3>PIN required</h3><p class="dim small">This Trinity system is protected with a web PIN.</p><input id="pinIn" type="password" inputmode="numeric" autocomplete="current-password"><div class="row"><button>Unlock</button></div></form></div>
+
+<script>
+'use strict';
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeUrl=u=>/^https?:\/\//i.test(String(u||''))?String(u):'';
+let S=null,cur='overview',conn=null,busy=false,pinP=null,pinRes=null,upX=null;
+const dirty=new Set();
+
+function hdr(){const h={},p=localStorage.getItem('trinityPin');if(p)h['X-Trinity-Pin']=p;return h}
+async function api(path,body){
+ for(;;){
+  const h=hdr(),init={headers:h,cache:'no-store'};
+  if(body!==undefined){init.method='POST';h['Content-Type']='application/json';init.body=JSON.stringify(body)}
+  let r;try{r=await fetch(path,init)}catch(e){throw new Error('Cannot reach the phone ('+path+')')}
+  if(r.status===401){await askPin();continue}
+  let j={};try{j=await r.json()}catch(e){}
+  if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status+' on '+path));
+  return j;
+ }
+}
+function askPin(){
+ if(pinP)return pinP;
+ pinP=new Promise(res=>{pinRes=res});
+ $('#pinM').style.display='flex';$('#pinIn').value='';setTimeout(()=>$('#pinIn').focus(),50);
+ return pinP;
+}
+$('#pinMF').addEventListener('submit',e=>{
+ e.preventDefault();const v=$('#pinIn').value.trim();if(!v)return;
+ localStorage.setItem('trinityPin',v);$('#pinM').style.display='none';
+ const r=pinRes;pinP=pinRes=null;r&&r();
+});
+let tT;
+function toast(m,ok){const t=$('#toast');t.textContent=m;t.className=ok?'ok':'';t.style.display='block';clearTimeout(tT);tT=setTimeout(()=>t.style.display='none',ok?2500:5000)}
+async function act(fn,okMsg){try{const r=await fn();if(okMsg)toast(okMsg,1);poll();return r}catch(e){toast(e.message)}}
+function setHTML(el,h){if(el&&el._h!==h){el.innerHTML=h;el._h=h}}
+
+const fmtB=b=>{b=+b||0;if(!b)return '–';const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<3){b/=1024;i++}return b.toFixed(i>1?1:0)+' '+u[i]};
+const fmtMb=m=>m==null||m===''?'–':(m>=1024?(m/1024).toFixed(1)+' GB':Math.round(m)+' MB');
+
+/* ---------- forms ---------- */
+const isField=a=>a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+function canFill(f){const a=document.activeElement;return !dirty.has(f.dataset.f)&&!(isField(a)&&f.contains(a))}
+function collect(f){
+ const o={};
+ for(const el of f.elements){
+  if(!el.name||el.dataset.skip!=null)continue;
+  if(el.type==='radio'){if(el.checked)o[el.name]=el.value;continue}
+  let v=el.type==='checkbox'?el.checked:el.value;
+  if(el.dataset.n==='i')v=parseInt(v,10)||0;else if(el.dataset.n==='f')v=parseFloat(v)||0;
+  o[el.name]=v;
+ }
+ return o;
+}
+function fill(f,o){
+ for(const el of f.elements){
+  if(!el.name||!(el.name in o))continue;const v=o[el.name];
+  if(el.type==='checkbox')el.checked=!!v;
+  else if(el.type==='radio')el.checked=el.value===String(v);
+  else if(el.type!=='password'&&el.type!=='file')el.value=v==null?'':v;
+ }
+}
+function setOpts(sel,list,val){
+ val=val==null?'':String(val);
+ if(val&&!list.some(x=>x[0]===val))list=list.concat([[val,val+' (not available)']]);
+ if(!val)list=[['','— none —']].concat(list);
+ setHTML(sel,list.map(x=>'<option value="'+esc(x[0])+'">'+esc(x[1])+'</option>').join(''));
+ sel.value=val;
+}
+const F=n=>$('form[data-f="'+n+'"]');
+['input','change'].forEach(ev=>document.addEventListener(ev,e=>{
+ const f=e.target.closest&&e.target.closest('form[data-f]');if(f)dirty.add(f.dataset.f);
+ if(e.target.name==='inference')extToggle();
+ if(e.target.name==='speechRate'||e.target.name==='wakeSensitivity')rangeOut();
+}));
+function done(f){dirty.delete(f.dataset.f);if(f.contains(document.activeElement))document.activeElement.blur()}
+
+/* ---------- render ---------- */
+function render(){
+ if(!S)return;
+ const d=S.device||{},sy=S.system||{},c=S.cluster||{};
+ $('#hName').textContent=sy.assistantName||'Assistant';
+ $('#hSys').textContent=c.systemName?'· '+c.systemName:'';
+ $('#hDev').textContent='Served by '+(d.deviceName||'?')+(d.room?' ('+d.room+')':'')+(d.isCoordinator?' · coordinator':'')+' · v'+(d.versionName||'?');
+ const dot=$('#hDot');dot.className='dot '+(c.connected||!c.paired?'on':'off')+(d.isCoordinator?' coord':'');
+ dot.title=(c.paired?(c.connected?'Connected to cluster':'Not connected to cluster'):'Not paired')+(d.isCoordinator?' · coordinator':'');
+ $$('.jDevName').forEach(e=>e.textContent=d.deviceName||'this phone');
+ renderOverview(d,c);renderAssistant(sy);renderVoice(sy);renderModels(sy);renderMcp();renderDevice(d,sy);renderUpdate();
+}
+function memberCard(m,c,selfId){
+ const s=m.status||{},roles=m.roles||[],coord=m.deviceId===c.coordinatorId;
+ const fl=(n,v)=>'<span class="flag'+(v?' on':'')+'">'+n+(v?' ✓':' ✗')+'</span>';
+ const kv=[['Phone',[s.model,s.androidSdk?'Android SDK '+s.androidSdk:'',s.cores?s.cores+' cores':''].filter(Boolean).join(' · ')],
+  ['LLM',s.llmModel],['RAM',fmtMb(s.ramFreeMb)+' free / '+fmtMb(s.ramTotalMb)],['Storage free',fmtMb(s.storageFreeMb)],
+  ['Battery',s.batteryPercent==null?'–':s.batteryPercent+' %'+(s.charging?' ⚡ charging':'')],
+  ['Temperature',s.temperatureC==null?'–':(+s.temperatureC).toFixed(1)+' °C'],
+  ['Speed',s.tokensPerSecond?(+s.tokensPerSecond).toFixed(1)+' tok/s':'–'],
+  ['Requests',(s.activeRequests||0)+(s.draining?' (draining)':'')],
+  ['Version',s.appVersionName],['Address',(s.addresses||[]).join(', ')],
+  ['Roles',roles.map(r=>r.toLowerCase().replace(/_/g,' ')).join(', ')]];
+ const u=safeUrl(m.webUrl),self=m.deviceId===selfId;
+ return '<div class="card"><h3><span class="dot '+(m.online?'on':'off')+'"></span> '+esc(m.name||m.deviceId)+
+  (coord?'<span class="badge">COORDINATOR</span>':'')+(self?'<span class="badge g">THIS PAGE</span>':'')+'</h3>'+
+  '<div class="dim small">'+esc(m.room||'No room')+(m.online?'':' · offline')+'</div>'+
+  '<div style="margin-top:8px">'+fl('LLM',s.llmReady)+fl('STT',s.sttReady)+fl('TTS',s.ttsReady)+'</div>'+
+  '<dl class="kv">'+kv.map(x=>'<dt>'+x[0]+'</dt><dd>'+esc(x[1]||'–')+'</dd>').join('')+'</dl>'+
+  (u&&!self?'<div class="row"><a href="'+esc(u)+'" target="_blank" rel="noopener">Open this device\'s settings ↗</a></div>':'')+'</div>';
+}
+function renderOverview(d,c){
+ const lu=safeUrl(d.localName),wu=safeUrl(d.webUrl);
+ setHTML($('#ovLocal'),lu?'<a href="'+esc(lu)+'">'+esc(lu)+'</a>':'trinity.local not available');
+ setHTML($('#ovWeb'),'This phone: '+(wu?'<a href="'+esc(wu)+'">'+esc(wu)+'</a>':'–')+((d.addresses||[]).length?' <span class="dim">('+esc(d.addresses.join(', '))+')</span>':''));
+ $('#ovCluster').textContent=c.paired?('System "'+(c.systemName||'')+'" · term '+(c.term??'–')+(c.lastEvent?' · '+c.lastEvent:'')):'This phone is not paired into a system yet. Pair phones in the Trinity app.';
+ const ms=(c.members||[]).slice().sort((a,b)=>(b.online-a.online)||String(a.name).localeCompare(b.name));
+ setHTML($('#ovMembers'),ms.length?ms.map(m=>memberCard(m,c,d.deviceId)).join(''):'<div class="card dim">No devices reported yet.</div>');
+ const others=ms.filter(m=>m.deviceId!==d.deviceId&&safeUrl(m.webUrl));
+ const oh=others.length?'<p class="dim" style="margin-top:14px">Other devices: '+others.map(m=>'<a href="'+esc(safeUrl(m.webUrl))+'" target="_blank" rel="noopener">Open '+esc(m.name)+'\'s settings ↗</a>').join(' · ')+'</p>':'';
+ $$('.jOthers').forEach(e=>setHTML(e,oh));
+}
+function renderAssistant(sy){const f=F('assistant');if(canFill(f))fill(f,sy)}
+function modelOpts(kind,filt){
+ return (S.models||[]).filter(m=>m.kind===kind&&(!filt||filt(m))).map(m=>[m.id,(m.title||m.id)+(m.sizeBytes?' · '+fmtB(m.sizeBytes):'')+(m.ramMb?' · needs '+fmtMb(m.ramMb)+' RAM':'')+(m.installed?'':' · not downloaded here')]);
+}
+const ttsFilt=sy=>m=>!m.language||String(m.language).slice(0,2).toLowerCase()===String(sy.language||'').slice(0,2);
+function renderVoice(sy){
+ const f=F('vsys');
+ if(canFill(f)){
+  setOpts(f.elements.wakeWord,(S.wakeWords||[]).map(w=>[w.id,w.phrase||w.id]),sy.wakeWord);
+  setOpts(f.elements.voiceId,modelOpts('TTS',ttsFilt(sy)),sy.voiceId);
+ }
+ const g=F('vdev');if(canFill(g)){fill(g,S.deviceSettings||{});rangeOut()}
+}
+function rangeOut(){const g=F('vdev');$('#oRate').textContent='('+(+g.elements.speechRate.value).toFixed(2)+'×)';const v=+g.elements.wakeSensitivity.value;$('#oSens').textContent='('+(v>0?'+':'')+v.toFixed(2)+')'}
+function renderModels(sy){
+ const f=F('msys');
+ if(canFill(f)){
+  setOpts(f.elements.llmModelId,modelOpts('LLM'),sy.llmModelId);
+  setOpts(f.elements.sttModelId,modelOpts('STT'),sy.sttModelId);
+  setOpts(f.elements.voiceId,modelOpts('TTS',ttsFilt(sy)),sy.voiceId);
+ }
+ const dl={};(S.downloads||[]).forEach(x=>dl[x.id]=x);
+ const active=p=>/^(downloading|verifying|extracting|waiting)$/.test(p);
+ const ord={LLM:0,STT:1,TTS:2};
+ const rows=(S.models||[]).slice().sort((a,b)=>(ord[a.kind]-ord[b.kind])||String(a.title).localeCompare(b.title)).map(m=>{
+  const x=dl[m.id],inUse=[sy.llmModelId,sy.sttModelId,sy.voiceId].includes(m.id);let st,btn='';
+  if(x&&active(x.phase)){const pct=x.total?Math.min(100,x.bytes/x.total*100):0;st=esc(x.phase)+(x.total?' '+pct.toFixed(0)+' %':'')+'<div class="bar"><i style="width:'+pct.toFixed(1)+'%"></i></div>'}
+  else if(x&&x.phase==='error')st='<span class="err">Error: '+esc(x.error||'failed')+'</span>';
+  else st=m.installed?'<span style="color:var(--a)">Installed</span>':'<span class="dim">Not downloaded</span>';
+  if(!(x&&active(x.phase)))btn+=m.installed?'<button type="button" class="sec sm" data-act="mdel" data-id="'+esc(m.id)+'">Delete</button> ':'<button type="button" class="sm" data-act="mdl" data-id="'+esc(m.id)+'">Download</button> ';
+  if(m.custom)btn+='<button type="button" class="danger sm" data-act="mcdel" data-id="'+esc(m.id)+'">Remove from system</button>';
+  return '<tr><td>'+esc(m.title||m.id)+(inUse?'<span class="badge">IN USE</span>':'')+(m.custom?'<span class="badge g">CUSTOM</span>':'')+'</td><td>'+esc(m.kind)+'</td><td>'+esc(m.language||'–')+'</td><td>'+fmtB(m.sizeBytes)+'</td><td>'+fmtMb(m.ramMb)+'</td><td>'+st+'</td><td style="white-space:nowrap">'+btn+'</td></tr>';
+ });
+ setHTML($('#mTable'),rows.length?'<table><tr><th>Model</th><th>Kind</th><th>Lang</th><th>Size</th><th>RAM</th><th>State</th><th></th></tr>'+rows.join('')+'</table>':'<p class="dim">No models known.</p>');
+}
+function mcpRow(s){
+ const d=document.createElement('div');d.className='mrow';d.dataset.id=s.id||'';
+ d.innerHTML='<div class="two"><div><label>Name</label><input class="mn" value="'+esc(s.name)+'" placeholder="Home Assistant"></div>'+
+  '<div><label>URL</label><input class="mu" value="'+esc(s.url)+'" placeholder="http://homeassistant.local:8123/api/mcp"></div></div>'+
+  '<label>Access token</label><input class="mt" type="password" autocomplete="new-password" placeholder="'+(s.hasToken?'Token stored – leave empty to keep':'Bearer token (optional)')+'">'+
+  '<div class="row" style="margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" class="me"'+(s.enabled!==false?' checked':'')+'>Enabled</label>'+
+  (s.hasToken?'<label class="chk" style="margin:0"><input type="checkbox" class="mc">Clear stored token</label>':'')+'</div>'+
+  '<div class="row"><button type="button" class="sec sm" data-act="mtest"'+(s.id?'':' disabled title="Save first"')+'>Test / list tools</button><button type="button" class="danger sm" data-act="mrm">Remove</button></div><div class="mout"></div>';
+ return d;
+}
+function renderMcp(){
+ const f=F('mcp');if(!canFill(f))return;
+ const key=JSON.stringify(S.mcp||[]);if(f._k===key)return;f._k=key;
+ const box=$('#mcpRows');box.innerHTML='';
+ (S.mcp||[]).forEach(s=>box.appendChild(mcpRow(s)));
+ if(!(S.mcp||[]).length)box.innerHTML='<p class="dim small" id="mcpNone">No MCP servers configured.</p>';
+}
+function extToggle(){const f=F('dev'),v=(f.querySelector('input[name=inference]:checked')||{}).value;$('#extF').classList.toggle('hide',v!=='external')}
+function renderDevice(d,sy){
+ const ds=S.deviceSettings||{},f=F('dev'),n=S.network||{};
+ if(canFill(f)){fill(f,ds);f.elements.remoteHosts.value=(ds.remoteHosts||[]).join(', ');extToggle()}
+ f.elements.externalApiKey.placeholder=ds.hasExternalKey?'Key stored – leave empty to keep':'Optional';
+ $('#dNet').textContent=(n.online?'Online':'Offline')+(n.wifi?' · Wi-Fi'+(n.ssid?' "'+n.ssid+'"':''):' · no Wi-Fi')+' · ID '+(d.deviceId||'?')+' · v'+(d.versionName||'?')+' ('+(d.versionCode??'?')+')';
+ $('#pinState').textContent=sy.pinSet?'A PIN is set.':'No PIN is set – anyone on your network can change settings.';
+}
+function renderUpdate(){
+ const u=S.update||{},o=u.offer,ds=S.deviceSettings||{};
+ setHTML($('#uInfo'),'<dt>Installed</dt><dd>'+esc(u.current||'–')+'</dd><dt>Channel</dt><dd>'+esc(ds.updateChannel||'–')+'</dd><dt>State</dt><dd>'+esc(u.phase||'idle')+'</dd>'+(u.message?'<dt>Message</dt><dd>'+esc(u.message)+'</dd>':''));
+ setHTML($('#uOffer'),o?'<div class="mrow" style="margin-top:12px"><b>Version '+esc(o.versionName)+' is available</b><div class="small dim" style="white-space:pre-wrap;margin-top:6px">'+esc(o.notes||'')+'</div></div>':'<p class="dim small">No update offered.</p>');
+ $('#uInst').disabled=!o;
+}
+
+/* ---------- actions ---------- */
+const saves={
+ assistant:f=>api('/api/system',collect(f)),
+ vsys:f=>api('/api/system',collect(f)),
+ msys:f=>api('/api/system',collect(f)),
+ vdev:f=>api('/api/device',collect(f)),
+ dev:f=>{const o=collect(f);o.remoteHosts=f.elements.remoteHosts.value.split(',').map(s=>s.trim()).filter(Boolean);
+  if(o.inference!=='external'){delete o.externalApiKey}return api('/api/device',o).then(r=>{f.elements.externalApiKey.value='';return r})},
+ mcp:()=>{const servers=$$('#mcpRows .mrow').map(r=>{const c=r.querySelector('.mc');return{id:r.dataset.id,name:r.querySelector('.mn').value.trim(),url:r.querySelector('.mu').value.trim(),enabled:r.querySelector('.me').checked,token:c&&c.checked?'-':r.querySelector('.mt').value}});
+  if(servers.some(s=>!/^https?:\/\//i.test(s.url)))return Promise.reject(new Error('Every MCP server needs an http(s) URL'));
+  return api('/api/mcp',{servers}).then(r=>{F('mcp')._k=null;return r})}
+};
+document.addEventListener('submit',async e=>{
+ const f=e.target;e.preventDefault();
+ if(f.dataset.f&&saves[f.dataset.f]){const r=await act(()=>saves[f.dataset.f](f).then(x=>{done(f);return x}),'Saved');return r}
+ if(f.id==='customF'){const o=collect(f);const b={kind:o.kind,title:o.title.trim(),url:o.url.trim()};if(o.sha256.trim())b.sha256=o.sha256.trim().toLowerCase();if(o.sizeBytes)b.sizeBytes=+o.sizeBytes;
+  if(await act(()=>api('/api/models/custom',b),'Model added – each phone downloads it'))f.reset()}
+ if(f.id==='upF')upload();
+ if(f.id==='pinF'){const v=$('#pinNew').value.trim();if(!v)return toast('Enter a PIN');
+  if(await act(()=>api('/api/pin',{pin:v}),'PIN set')){localStorage.setItem('trinityPin',v);$('#pinNew').value=''}}
+ if(f.id==='chatF')chat();
+});
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-act]');if(!b)return;const id=b.dataset.id,a=b.dataset.act;
+ if(a==='reset'){const f=b.closest('form');dirty.delete(f.dataset.f);f._k=null;render();return}
+ if(a==='mdl')return act(()=>api('/api/models/download',{id}),'Download started');
+ if(a==='mdel'){if(confirm('Delete this model file from '+((S.device||{}).deviceName||'this phone')+'?'))act(()=>api('/api/models/delete',{id}),'Deleted');return}
+ if(a==='mcdel'){if(confirm('Remove this custom model from the whole system?'))act(()=>api('/api/models/custom/delete',{id}),'Removed');return}
+ if(a==='madd'){const n=$('#mcpNone');n&&n.remove();const r=mcpRow({enabled:true});$('#mcpRows').appendChild(r);dirty.add('mcp');r.querySelector('.mn').focus();return}
+ if(a==='mrm'){b.closest('.mrow').remove();dirty.add('mcp');return}
+ if(a==='mtest'){const r=b.closest('.mrow'),out=r.querySelector('.mout');out.innerHTML='<span class="dim">Connecting…</span>';
+  try{const j=await api('/api/mcp/tools?id='+encodeURIComponent(r.dataset.id));const t=j.tools||[];
+   out.innerHTML=t.length?'<b>'+t.length+' tools</b><ul style="margin:6px 0 0;padding-left:18px">'+t.map(x=>'<li><code>'+esc(x.name)+'</code> <span class="dim">'+esc(x.description||'')+'</span></li>').join('')+'</ul>':'<span class="dim">Connected, but the server offers no tools.</span>'}
+  catch(err){out.innerHTML='<span class="err">'+esc(err.message)+'</span>'}return}
+ if(a==='pinrm'){if(confirm('Remove the web PIN? Anyone on the network can then change settings.')&&await act(()=>api('/api/pin',{pin:''}),'PIN removed'))localStorage.removeItem('trinityPin');return}
+ if(a==='ucheck')return act(()=>api('/api/update/check',{}),'Checking for updates…');
+ if(a==='uinstall')return act(()=>api('/api/update/install',{}),'Download started – confirm the install on the phone');
+ if(a==='log')return loadLog();
+});
+
+function upload(){
+ const file=$('#upFile').files[0];if(!file)return toast('Choose a model file first');
+ const kind=$('#upKind').value,bar=$('#upBar'),txt=$('#upTxt'),btn=$('#upBtn'),cn=$('#upCancel');
+ const prog=(l,t)=>{bar.firstChild.style.width=(t?l/t*100:0).toFixed(1)+'%';txt.textContent=fmtB(l)+' / '+fmtB(t)+(t?' ('+(l/t*100).toFixed(0)+' %)':'')};
+ const end=()=>{btn.disabled=false;cn.classList.add('hide');upX=null};
+ const go=()=>{
+  const x=upX=new XMLHttpRequest();
+  x.open('POST','/api/models/upload?kind='+encodeURIComponent(kind)+'&name='+encodeURIComponent(file.name));
+  const h=hdr();for(const k in h)x.setRequestHeader(k,h[k]);x.setRequestHeader('Content-Type','application/octet-stream');
+  x.upload.onprogress=e=>prog(e.loaded,e.lengthComputable?e.total:file.size);
+  x.onload=async()=>{
+   if(x.status===401){await askPin();return go()}
+   let j={};try{j=JSON.parse(x.responseText)}catch(e){}
+   end();
+   if(x.status>=400||j.ok===false){txt.textContent='';toast(j.error||('Upload failed (HTTP '+x.status+')'))}
+   else{txt.textContent='Uploaded'+(j.id?' as '+j.id:'')+'. The other phones copy it over the LAN.';toast('Upload complete',1);$('#upFile').value='';poll()}
+  };
+  x.onerror=()=>{end();toast('Upload failed – connection lost')};
+  x.onabort=()=>{end();txt.textContent='Upload cancelled.'};
+  btn.disabled=true;cn.classList.remove('hide');bar.classList.remove('hide');prog(0,file.size);x.send(file);
+ };
+ go();
+}
+$('#upCancel').addEventListener('click',()=>upX&&upX.abort());
+
+async function loadLog(quiet){
+ try{const j=await api('/api/log');const l=(j.lines||[]).slice().reverse();$('#logPre').textContent=l.length?l.join('\n'):'(log is empty)'}
+ catch(e){if(!quiet)toast(e.message)}
+}
+function bubble(cls,text,src){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;if(src){const s=document.createElement('span');s.className='src';s.textContent=src;d.appendChild(s)}const c=$('#chatLog');c.appendChild(d);c.scrollTop=c.scrollHeight;return d}
+async function chat(){
+ const i=$('#chatIn'),t=i.value.trim();if(!t)return;i.value='';bubble('u',t);const w=bubble('b','…');
+ try{const j=await api('/api/chat',{text:t});w.textContent=j.answer||'(no answer)';if(j.source){const s=document.createElement('span');s.className='src';s.textContent='via '+j.source;w.appendChild(s)}}
+ catch(e){w.textContent='Error: '+e.message;w.classList.add('err')}
+}
+
+/* ---------- tabs & polling ---------- */
+function show(t){
+ if(!$('#t-'+t))t='overview';cur=t;
+ $$('#nav button').forEach(b=>b.classList.toggle('act',b.dataset.t===t));
+ $$('main>section').forEach(s=>s.hidden=s.id!=='t-'+t);
+ if(t==='log')loadLog();
+ if(t==='chat')setTimeout(()=>$('#chatIn').focus(),0);
+}
+$('#nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)location.hash=b.dataset.t});
+window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
+async function poll(){
+ if(busy)return;busy=true;
+ try{S=await api('/api/state');if(conn===false)toast('Connection restored',1);conn=true;render();if(cur==='log'&&$('#logAuto').checked)loadLog(true)}
+ catch(e){if(conn!==false)toast(e.message);conn=false;const d=$('#hDot');d.className='dot off';d.title='No connection';$('#hDev').textContent='No connection to the phone – retrying…'}
+ finally{busy=false}
+}
+show(location.hash.slice(1));
+poll();setInterval(()=>{if(!document.hidden)poll()},3000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+</script>
+</body>
+</html>

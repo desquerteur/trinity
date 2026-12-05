@@ -22,6 +22,12 @@ data class SystemConfig(
     val sttModelId: String = "whisper-base-q5_1",
     val memoryEnabled: Boolean = true,
     val arbitrationWindowMs: Int = 400,
+    /** User-added models (own GGUF / whisper ggml), downloaded by every device from [CustomModel.url]. */
+    val customModels: List<CustomModel> = emptyList(),
+    /** MCP servers (Streamable HTTP) whose tools the assistant may call. */
+    val mcpServers: List<McpServer> = emptyList(),
+    /** sha256(salt + PIN) protecting the web UI; empty = no PIN. */
+    val webPinHash: String = "",
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =
@@ -74,6 +80,31 @@ data class DeviceConfig(
     val term: Long = 0,
     val knownMembers: List<KnownMember> = emptyList(),
     val system: SystemConfig = SystemConfig(),
+)
+
+/**
+ * A model the user added. [url] is https://… or `trinity-peer://<file>` for a file imported on one
+ * phone, which the others then copy from that phone over the LAN. Empty [sha256] / 0 [sizeBytes]
+ * means "unknown": the download then trusts the server's length and records the hash it computed.
+ */
+@Serializable
+data class CustomModel(
+    val id: String,
+    val kind: String, // LLM | STT
+    val title: String,
+    val url: String,
+    val sha256: String = "",
+    val sizeBytes: Long = 0,
+)
+
+@Serializable
+data class McpServer(
+    val id: String,
+    val name: String,
+    val url: String,
+    val enabled: Boolean = true,
+    /** Bearer token, sealed with the system key so it can travel to all members. */
+    val tokenEnc: String = "",
 )
 
 /** Last known reachability of another member, used to find the coordinator again after failures. */

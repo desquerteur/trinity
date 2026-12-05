@@ -48,28 +48,32 @@ fun AddDeviceScreen(onBack: () -> Unit) {
     DisposableEffect(Unit) { onDispose { rt.cluster.closePairing() } }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
-    val hosts = remember { DeviceProbe.ipv4Addresses() }
-    val invite = remember { PairInvite(hosts, CLUSTER_PORT, window.token, cfg.systemName).toUri() }
+    // live: the address Android reports for the Wi-Fi right now (Wi-Fi first, then VPN such as Tailscale)
+    val net by rt.net.state.collectAsState()
+    val hosts = (net.lanAddresses + DeviceProbe.ipv4Addresses()).distinct()
+    val invite = remember(hosts) { PairInvite(hosts, CLUSTER_PORT, window.token, cfg.systemName).toUri() }
     val qr = remember(invite) { qrBitmap(invite, 720) }
     val left = ((window.expiresAt - now) / 1000).coerceAtLeast(0)
     val view by rt.cluster.view.collectAsState()
 
     Page("Add a device", onBack = onBack) {
         if (!view.paired) { Hint("This device is not part of a system yet."); return@Page }
-        Hint("Install Trinity on the other phone, choose \"Join an existing system\" and scan this code. Both phones must be in the same network (or reachable through Tailscale/VPN).")
+        if (!net.lan) Text("This phone is not connected to Wi-Fi. Connect both phones to the same Wi-Fi first.", color = Color(0xFFFF6B6B))
+        Hint("On the other phone: install Trinity, choose \"Join an existing system\" and scan this code – or pick this phone from the list there and type the 6-digit code. Keep this screen open until it is paired.")
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Image(qr.asImageBitmap(), "Pairing QR code", Modifier.size(280.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(10.dp))
         }
         Section("Manual pairing") {
             Text(window.code.chunked(3).joinToString(" "), color = Color.White, fontSize = 40.sp, letterSpacing = 6.sp)
-            Hint("Address: ${hosts.joinToString(", ") { "$it:$CLUSTER_PORT" }.ifEmpty { "no network" }}")
+            Text("Address: ${hosts.joinToString(", ") { "$it:$CLUSTER_PORT" }.ifEmpty { "no network" }}", color = Color.White)
+            Hint("If the other phone cannot reach this address: both phones must be in the same Wi-Fi (not a guest network), and the router must not isolate Wi-Fi clients.")
             Hint(if (window.closed) "Pairing done or closed." else "Valid for ${left / 60}:${"%02d".format(left % 60)} min, one device, max. 5 wrong attempts.")
         }
         view.lastEvent.takeIf { it.isNotBlank() }?.let { Text(it, color = Accent) }
     }
 }
 
-private fun qrBitmap(text: String, size: Int): Bitmap {
+internal fun qrBitmap(text: String, size: Int): Bitmap {
     val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 1))
     val px = IntArray(size * size) { i -> if (m[i % size, i / size]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
     return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)

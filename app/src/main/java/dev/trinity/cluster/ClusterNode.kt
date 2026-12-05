@@ -85,8 +85,13 @@ class ClusterNode(
     var onAnnounce: (String) -> Unit = {}
     /** This device's installed APK, served to peers that update over the LAN (set by the runtime). */
     var apkFile: () -> java.io.File? = { null }
+    /** Web UI and its JSON API, mounted on the same server (set by the runtime before [start]). */
+    var extraRoutes: io.ktor.server.routing.Routing.() -> Unit = {}
 
     private var server: EmbeddedServer<*, *>? = null
+    private var server80: EmbeddedServer<*, *>? = null
+    /** Port the web UI is reachable on without a port suffix (80) if Android allowed binding it. */
+    @Volatile var port80 = false; private set
     private val client = HttpClient(ClientCIO) { install(ClientWebSockets) { pingIntervalMillis = 5000 } }
     private var codec: FrameCodec? = null
     private var systemId = ""
@@ -139,7 +144,23 @@ class ClusterNode(
         scope.launch { upstream?.send(Msg.Bye(store.current.deviceId, "stopped")) }
         server?.stop(500, 1000)
         server = null
+        server80?.stop(200, 500)
+        server80 = null
+        port80 = false
         discovery.stop()
+    }
+
+    /** Seals a secret with the system key so it can be part of the shared settings. */
+    fun sealShared(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val key = SecretBox.open(store.current.systemKeyEnc) ?: return ""
+        return Crypto.enc(Crypto.seal(key, plain.toByteArray(), "trinity-shared".toByteArray()))
+    }
+
+    fun openShared(sealed: String): String {
+        if (sealed.isEmpty()) return ""
+        val key = SecretBox.open(store.current.systemKeyEnc) ?: return ""
+        return runCatching { Crypto.open(key, Crypto.dec(sealed), "trinity-shared".toByteArray())?.toString(Charsets.UTF_8) }.getOrNull() ?: ""
     }
 
     private fun reloadIdentity() {
@@ -179,6 +200,26 @@ class ClusterNode(
         val body = TrinityJson.encodeToString(PairRequest.serializer(), pc.request(c.deviceName, c.room))
         var lastErr = "no address reachable"
         for (h in hosts) {
+            // probe first, so the user gets a precise reason instead of a bare timeout
+            val probe = runCatching {
+                val c = URL("http://${hostPort(h, port)}/info").openConnection() as HttpURLConnection
+                c.connectTimeout = 3000; c.readTimeout = 3000
+                val t = c.inputStream.bufferedReader().readText(); c.disconnect()
+                org.json.JSONObject(t)
+            }
+            val info = probe.getOrNull()
+            if (info == null) {
+                val e = probe.exceptionOrNull()
+                lastErr = "No Trinity device answers at ${hostPort(h, port)} (${e?.javaClass?.simpleName}: ${e?.message ?: ""}). " +
+                    "Check that the address matches the one shown under \"Add device\" on the other phone, that both phones are on the same Wi-Fi " +
+                    "(not a guest network) and that the router does not isolate Wi-Fi clients (\"AP/client isolation\")."
+                TLog.w(TAG, "join: $h:$port unreachable: ${e?.message}")
+                continue
+            }
+            if (!info.optBoolean("pairing", false)) {
+                lastErr = "${info.optString("name", h)} answers, but it is not ready to pair. Open \"Add device\" on it and keep that screen open."
+                continue
+            }
             try {
                 val conn = URL("http://${hostPort(h, port)}/pair").openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
@@ -210,20 +251,42 @@ class ClusterNode(
         lastErr
     }
 
-    /** Leaves the system: forgets key and members (other devices see this one go offline). */
+    /** Leaves the system: forgets key, role and members (other devices see this one go offline). */
     suspend fun leave() {
-        upstream?.send(Msg.Bye(store.current.deviceId, "left"))
-        upstream?.session?.close()
-        store.update { it.copy(systemId = "", systemName = "", systemKeyEnc = "", term = 0, knownMembers = emptyList()) }
+        runCatching { upstream?.send(Msg.Bye(store.current.deviceId, "left")) }
+        runCatching { upstream?.session?.close() }
+        upstream = null
+        if (isCoordinator) {
+            // let the others elect a new coordinator right away instead of waiting for the timeout
+            bestOtherCandidate()?.let { t -> runCatching { broadcast(Msg.Handover(t.deviceId, term + 1, t.status.addresses), except = null) } }
+        }
+        peers.values.forEach { runCatching { it.session.close() } }
+        store.update { it.copy(systemId = "", systemName = "", systemKeyEnc = "", term = 0, knownMembers = emptyList(), system = SystemConfig()) }
         isCoordinator = false
-        members.clear(); peers.clear()
+        coordinatorId = null
+        term = 0
+        pairing = null
+        pendingHandoverAddrs = emptyList()
+        members.clear(); peers.clear(); routed.clear()
         reloadIdentity()
+        _view.value = ClusterView()
+        TLog.i(TAG, "left the system")
     }
 
     // ===================================================================== server
 
     private fun startServer() {
-        server = embeddedServer(CIO, port = CLUSTER_PORT, host = "0.0.0.0") {
+        server = embeddedServer(CIO, port = CLUSTER_PORT, host = "0.0.0.0") { module() }.also { it.start(wait = false) }
+        TLog.i(TAG, "cluster server on :$CLUSTER_PORT")
+        // Web UI without a port in the URL, if this Android build lets apps bind port 80.
+        server80 = runCatching {
+            embeddedServer(CIO, port = 80, host = "0.0.0.0") { routing { extraRoutes() } }.also { it.start(wait = false) }
+        }.onFailure { TLog.i(TAG, "port 80 not available (${it.message}); web UI on :$CLUSTER_PORT") }.getOrNull()
+        port80 = server80 != null
+        if (port80) TLog.i(TAG, "web UI also on :80")
+    }
+
+    private fun io.ktor.server.application.Application.module() {
             install(ServerWebSockets) {
                 pingPeriodMillis = 5000L
                 timeoutMillis = 15000L
@@ -232,10 +295,19 @@ class ClusterNode(
             routing {
                 get("/info") {
                     val c = store.current
+                    call.response.headers.append("Access-Control-Allow-Origin", "*")
                     call.respondText(
-                        """{"app":"trinity","v":$PROTOCOL_VERSION,"name":${quote(c.deviceName)},"sys":"${Discovery.systemTag(c.systemId)}","pairing":${pairing != null}}""",
+                        """{"app":"trinity","v":$PROTOCOL_VERSION,"did":${quote(c.deviceId)},"name":${quote(c.deviceName)},"sys":"${Discovery.systemTag(c.systemId)}",""" +
+                            """"sysname":${quote(c.systemName)},"coord":$isCoordinator,"term":$term,"pairing":${pairing != null && pairing?.closed != true}}""",
                         ContentType.Application.Json,
                     )
+                }
+                // Models imported on this phone (file picker / web upload), copied by the other members.
+                get("/models/file/{name}") {
+                    val name = call.parameters["name"].orEmpty()
+                    val f = modelFile(name)
+                    if (f == null) call.respondText("not found", status = io.ktor.http.HttpStatusCode.NotFound)
+                    else call.respondFile(f)
                 }
                 post("/pair") {
                     val w = pairing
@@ -257,10 +329,12 @@ class ClusterNode(
                     else call.respondFile(f)
                 }
                 webSocket("/link") { handleIncoming(this) }
+                extraRoutes()
             }
-        }.also { it.start(wait = false) }
-        TLog.i(TAG, "cluster server on :$CLUSTER_PORT")
     }
+
+    /** Resolves a served model file: only user-imported models listed as trinity-peer:// are shared. */
+    var modelFile: (String) -> java.io.File? = { null }
 
     private fun grantFor(req: PairRequest): PairGrant {
         val c = store.current
