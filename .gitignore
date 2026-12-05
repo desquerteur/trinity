@@ -12,3 +12,4 @@ native/build/
 release/
 app/libs/*.aar
 app/src/main/jniLibs/
+media/
