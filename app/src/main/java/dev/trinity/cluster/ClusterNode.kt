@@ -635,6 +635,8 @@ class ClusterNode(
     }
 
     @Volatile private var pendingHandoverAddrs: List<String> = emptyList()
+    /** Wait before a phone on battery takes the coordinator role as a fallback (jitter against two at once). */
+    private val fallbackAfterMs = 15_000L + kotlin.random.Random.nextLong(0, 6_000)
 
     private suspend fun mainLoop() {
         var lastBeat = 0L
@@ -687,8 +689,13 @@ class ClusterNode(
                         publish()
                         if (!connectToCoordinator()) {
                             val silentFor = now() - lastCoordinatorContact
-                            if (silentFor > 8000 && eligible && noBetterCandidateReachable(me)) {
-                                becomeCoordinator(term + 1, "previous coordinator unreachable")
+                            // Portable mode takes the coordinator role away on battery. If every phone that may
+                            // coordinate is on battery (common: nobody docked yet), the system would have no
+                            // coordinator at all. Then a phone that *wants* the role takes it anyway after a
+                            // longer wait; it hands it over as soon as a docked phone shows up (see above).
+                            val fallback = !eligible && Role.COORDINATOR in store.current.wantedRoles && silentFor > fallbackAfterMs
+                            if (silentFor > 8000 && (eligible || fallback) && noBetterCandidateReachable(me)) {
+                                becomeCoordinator(term + 1, if (eligible) "previous coordinator unreachable" else "no docked device can coordinate; taking the role on battery")
                             } else delay(1500)
                         }
                     }
