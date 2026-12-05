@@ -121,28 +121,9 @@ class PiperTts(private val context: Context) {
             val ph = piperPhonemizeText(text, lang) ?: error("phonemizer failed")
             val codepoints = try { Array(ph.numSentences) { i -> ph.getPhonemes(i) } } finally { ph.close() }
             val gen = GenerationConfig(sid = 0, speed = speed, phonemeCodepoints = codepoints)
-            engine.generateWithConfigAndCallback("", gen) { samples ->
-                // Must never throw: a pending exception here aborts the process natively.
-                try {
-                    if (stopped) return@generateWithConfigAndCallback 0
-                    // write in 40 ms chunks so the level follows the audio actually being played
-                    val chunk = rate / 25
-                    var i = 0
-                    while (i < samples.size && !stopped) {
-                        val n = minOf(chunk, samples.size - i)
-                        var sum = 0.0
-                        for (k in i until i + n) sum += samples[k] * samples[k]
-                        _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
-                        if (t.write(samples, i, n, AudioTrack.WRITE_BLOCKING) < 0) { stopped = true; break }
-                        i += n
-                    }
-                    written += samples.size
-                    if (stopped) 0 else 1
-                } catch (e: Throwable) {
-                    stopped = true
-                    0
-                }
-            }
+            val cb = AudioSink(t, rate)
+            engine.generateWithConfigAndCallback("", gen, cb)
+            written = cb.written
             // wait for the tail of the buffer to play out
             while (!stopped && t.playbackHeadPosition < written) Thread.sleep(20)
         } finally {
@@ -154,4 +135,36 @@ class PiperTts(private val context: Context) {
     }
 
     fun release() { tts?.release(); tts = null; ready = false }
+
+    /**
+     * The sherpa-onnx JNI looks up `invoke([F)Ljava/lang/Integer;` on the callback object by name.
+     * A Kotlin lambda is desugared by D8 into an `$$ExternalSyntheticLambda` that only has the
+     * erased `invoke(Object)Object`, so the lookup failed and ART aborted the process (0.3.0/0.3.1).
+     * A real class overriding `invoke(FloatArray): Int` gets exactly that typed method.
+     * Must never throw: a pending exception here aborts the process natively.
+     */
+    private inner class AudioSink(private val t: AudioTrack, private val rate: Int) : (FloatArray) -> Int {
+        @Volatile var written = 0L
+        override fun invoke(samples: FloatArray): Int {
+            try {
+                if (stopped) return 0
+                // write in 40 ms chunks so the level follows the audio actually being played
+                val chunk = rate / 25
+                var i = 0
+                while (i < samples.size && !stopped) {
+                    val n = minOf(chunk, samples.size - i)
+                    var sum = 0.0
+                    for (k in i until i + n) sum += samples[k] * samples[k]
+                    _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
+                    if (t.write(samples, i, n, AudioTrack.WRITE_BLOCKING) < 0) { stopped = true; break }
+                    i += n
+                }
+                written += samples.size
+                return if (stopped) 0 else 1
+            } catch (e: Throwable) {
+                stopped = true
+                return 0
+            }
+        }
+    }
 }
