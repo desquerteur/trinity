@@ -3,6 +3,8 @@ package dev.trinity.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,11 +26,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,31 +46,66 @@ import dev.trinity.TrinityApp
 import dev.trinity.models.ModelCatalog
 import dev.trinity.voice.EyeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Holding a finger still on the face this long opens the menu (the normal long press there is "curious"). */
+private const val MENU_HOLD_MS = 1600L
+
+/** Taps closer together than this belong to one series (double tap, repeated pokes). */
+private const val TAP_SERIES_MS = 350L
+
 /**
- * The main face. Tap: talk (push-to-talk) or stop Trinity while it speaks. Long-press: menu.
- * Standby after inactivity: dimmed eyes, black screen or a clock, as configured per device.
+ * The main face. Standby after inactivity: dimmed eyes, black screen or a clock, as configured per
+ * device.
+ *
+ * Touch (one hand-written gesture loop, because the face needs the raw finger position and timing):
+ *  - Tap anywhere except on an eye: talk (push-to-talk), or stop Trinity while it speaks / thinks.
+ *    This fires at once, without waiting for a possible double tap.
+ *  - Tap on an eye: a poke. He blinks, the eye stays shut for a moment, and pokes in a row make him
+ *    annoyed and finally sulky. A poke never starts listening; it still stops him while he speaks
+ *    or thinks, because "tap = be quiet" must work everywhere.
+ *  - A second tap right after a tap (not on an eye) startles him, further taps count as pokes; none
+ *    of them triggers push-to-talk again.
+ *  - Drag: the eyes follow the finger. Slow strokes above the eyes, below them or on the cheeks pet
+ *    him, quick rubbing makes him dizzy. A drag never talks and never opens the menu.
+ *  - Long press outside the face (the free area around it and the outer screen margin): menu, as
+ *    before.
+ *  - Long press on the face: a curious look at the finger; keep holding ([MENU_HOLD_MS]) and the
+ *    menu opens there as well, so the menu stays reachable from anywhere on the screen.
+ *  - While the face sleeps (standby) there are no touch reactions: any touch wakes it, a tap talks
+ *    and a long press opens the menu, exactly as before.
+ * Touch reactions are always on; they only move the eyes (plus a short haptic tick).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Home(onNavigate: (String) -> Unit) {
     val rt = TrinityApp.runtime
     val cfg by rt.store.config.collectAsState()
-    val voice by rt.voice.status.collectAsState()
-    val ttsLevel by rt.tts.level.collectAsState()
+    // The face reads the live audio levels itself, once per frame. Home sees the status without the
+    // microphone level, otherwise the whole screen would recompose for every audio frame.
+    val voiceFlow = remember { rt.voice.status.map { it.copy(micLevel = 0f) }.distinctUntilChanged() }
+    val voice by voiceFlow.collectAsState(rt.voice.status.value.copy(micLevel = 0f))
     val view by rt.cluster.view.collectAsState()
     val downloads by rt.downloader.states.collectAsState()
     val roles by rt.roles.collectAsState()
     val portable by rt.portableEvent.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastTouch by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
 
+    val face = remember { FaceController() }
+    val layout = remember { FaceLayout() }
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(face) { rt.voice.status.collect { face.micLevel = it.micLevel } }
+    LaunchedEffect(face) { rt.tts.level.collect { face.ttsLevel = it } }
+
     val active = voice.state !in setOf(EyeState.IDLE, EyeState.SLEEPING, EyeState.MUTED, EyeState.DISCONNECTED)
-    val idleFor = now - rt.voice.lastInteraction
+    val idleFor = now - maxOf(rt.voice.lastInteraction, lastTouch) // touching the face keeps it awake
     val standby = !active && !menu && idleFor > cfg.standbyAfterSeconds * 1000L
     val hour = SimpleDateFormat("H", Locale.US).format(Date(now)).toInt()
     val night = cfg.nightMode && (hour >= 22 || hour < 7)
@@ -69,23 +114,97 @@ fun Home(onNavigate: (String) -> Unit) {
         standby && voice.state == EyeState.IDLE -> EyeState.SLEEPING
         else -> voice.state
     }
-    val level = if (voice.state == EyeState.SPEAKING) ttsLevel else if (voice.state == EyeState.LISTENING) voice.micLevel else 0f
+    val showEyes = !(standby && (cfg.standby == "black" || cfg.standby.startsWith("clock")))
+    val faceLive by rememberUpdatedState(showEyes && !standby)
+    val eyeShape by rememberUpdatedState(cfg.eyeShape)
+    val talkOrStop = remember {
+        {
+            when (rt.voice.status.value.state) {
+                EyeState.SPEAKING, EyeState.THINKING -> rt.voice.interrupt()
+                else -> rt.voice.triggerPushToTalk()
+            }
+        }
+    }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).combinedClickable(
-            onClick = {
-                when (voice.state) {
-                    EyeState.SPEAKING, EyeState.THINKING -> rt.voice.interrupt()
-                    else -> rt.voice.triggerPushToTalk()
+        Modifier.fillMaxSize().background(Color.Black)
+            .semantics {
+                onClick(label = "Talk or stop") { talkOrStop(); true }
+                onLongClick(label = "Menu") { menu = true; true }
+            }
+            .pointerInput(Unit) {
+                val longPressMs = viewConfiguration.longPressTimeoutMillis
+                val slop = viewConfiguration.touchSlop
+                var lastTapUp = 0L
+                var tapSeries = 0
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    lastTouch = System.currentTimeMillis()
+                    val live = faceLive
+                    layout.set(size.width.toFloat(), size.height.toFloat(), eyeShape)
+                    val downZone = if (live) layout.zoneAt(down.position.x, down.position.y) else FaceZone.REST
+                    if (live) face.touchDown(layout.faceX(down.position.x), layout.faceY(down.position.y), downZone, down.uptimeMillis)
+                    var last = down.uptimeMillis
+                    var moved = false
+                    var held = 0 // 0 = not yet, 1 = long press shown as curiosity, 2 = menu opened
+                    var lifted = false
+                    while (true) {
+                        val deadline = when {
+                            moved || held == 2 -> -1L
+                            held == 0 -> down.uptimeMillis + longPressMs
+                            else -> down.uptimeMillis + MENU_HOLD_MS
+                        }
+                        val event = if (deadline < 0L) awaitPointerEvent()
+                        else withTimeoutOrNull((deadline - last).coerceAtLeast(1L)) { awaitPointerEvent() }
+                        if (event == null) { // the finger rested until the deadline
+                            last = deadline
+                            if (held == 0 && downZone.onFace) {
+                                held = 1
+                                face.longPress()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            } else {
+                                held = 2
+                                menu = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            continue
+                        }
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        last = change.uptimeMillis
+                        if (change.changedToUpIgnoreConsumed()) { lifted = true; break }
+                        if (!moved && (change.position - down.position).getDistance() > slop) moved = true
+                        if (live) {
+                            val p = change.position
+                            face.touchMove(layout.faceX(p.x), layout.faceY(p.y), layout.zoneAt(p.x, p.y), change.uptimeMillis, moved)
+                        }
+                        if (moved) change.consume()
+                    }
+                    if (live) face.touchUp()
+                    lastTouch = System.currentTimeMillis()
+                    if (lifted && !moved && held == 0) {
+                        tapSeries = if (down.uptimeMillis - lastTapUp < TAP_SERIES_MS) tapSeries + 1 else 1
+                        lastTapUp = last
+                        when {
+                            live && downZone.isEye -> {
+                                face.poke(if (downZone == FaceZone.LEFT_EYE) -1 else 1, hard = tapSeries >= 2)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val st = rt.voice.status.value.state
+                                if (st == EyeState.SPEAKING || st == EyeState.THINKING) rt.voice.interrupt()
+                            }
+                            !live || tapSeries == 1 -> talkOrStop()
+                            tapSeries == 2 -> face.startle()
+                            else -> {
+                                face.poke(0)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }
                 }
-            },
-            onLongClick = { menu = true },
-        )
+            }
     ) {
-        val showEyes = !(standby && (cfg.standby == "black" || cfg.standby.startsWith("clock")))
         if (showEyes) {
             Eyes(
-                shownState, level, Color(cfg.eyeColor), Modifier.fillMaxSize(),
+                face, shownState, Color(cfg.eyeColor), Modifier.fillMaxSize(),
                 brightness = cfg.brightness * (if (night) 0.5f else 1f), speed = cfg.animationSpeed, shape = cfg.eyeShape,
                 dim = standby && cfg.standby == "eyes_dim",
             )

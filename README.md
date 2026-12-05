@@ -17,7 +17,9 @@ recognition, the language model and the voice all run on the phones themselves.
   a new wake word, barge-in with the wake word, tap-to-talk, German and English.
 * **Animated eyes** with 12 states driven by the real pipeline state, the real microphone level and
   the real TTS output level; colours, shapes, brightness, speed, standby (dimmed eyes, black, clock),
-  night mode, portrait/landscape/auto.
+  night mode, portrait/landscape/auto. The face is alive: it flinches when shouted at and leans in
+  for a whisper, follows your finger, enjoys being stroked, gets dizzy when rubbed, and does not
+  like being poked in the eye (keep poking and it sulks).
 * **Several phones, one system:** mDNS discovery, pairing by QR code or 6-digit code (also manual IP
   / Tailscale), end-to-end encrypted device links (AES-256-GCM), heartbeats, reconnect, coordinator
   election with terms and split-brain protection, shared settings and shared conversation.
@@ -45,9 +47,11 @@ Assistant, long-term memory, a custom "Hey Trinity" wake word. See [ROADMAP](#ro
 3. First phone: **Create a new Trinity system** → name, room → personality (name, language, wake word,
    voice) → model → permissions. The models are downloaded once over Wi-Fi
    (≈ 60 MB speech recognition, ≈ 65 MB voice, 0.5-2 GB language model) and checked with SHA-256.
-4. More phones: on a phone that is already set up, long-press the eyes → **Add device** and scan the
-   QR code with the new phone (*Join an existing system*), or type the 6-digit code.
-5. Say the wake word (e.g. "Hey Jarvis") or tap the eyes, then ask: *"Wie spät ist es?"*
+4. More phones: on a phone that is already set up, long-press the screen beside the face (or keep
+   holding on the face for about two seconds) → **Add device** and scan the QR code with the new
+   phone (*Join an existing system*), or type the 6-digit code.
+5. Say the wake word (e.g. "Hey Jarvis") or tap the screen – between or beside the eyes, a tap on
+   an eye is a poke – then ask: *"Wie spät ist es?"*
 
 Updating: from 0.1.1 on, Trinity updates itself (Settings → Updates, or the banner on the face). 0.1.0 has
 no updater yet – install 0.1.1 over it once by hand; settings and pairing are kept.
