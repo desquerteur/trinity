@@ -1,0 +1,113 @@
+package dev.trinity.voice
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import com.github.csukuangfj.piper.phonemize.piperPhonemizeInitialize
+import com.github.csukuangfj.piper.phonemize.piperPhonemizeText
+import com.k2fsa.sherpa.onnx.GenerationConfig
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import dev.trinity.core.TLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.sqrt
+
+/**
+ * Local text-to-speech with Piper voices: text -> phonemes with piper-phonemize (espeak-ng),
+ * phonemes -> audio with the Piper VITS model run by sherpa-onnx (onnxruntime). Audio is streamed
+ * to an AudioTrack as it is generated; the real output level drives the eye animation.
+ */
+class PiperTts(private val context: Context) {
+    private var tts: OfflineTts? = null
+    private var voiceDir: String? = null
+    private val mutex = Mutex()
+    @Volatile private var stopped = false
+    @Volatile private var track: AudioTrack? = null
+    private val _level = MutableStateFlow(0f)
+    /** Current output level 0..1 (RMS of the samples being played). */
+    val level: StateFlow<Float> = _level
+    @Volatile var ready = false; private set
+
+    suspend fun load(dir: File, voiceId: String) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (voiceDir == dir.path && tts != null) return@withLock
+            tts?.release(); tts = null; ready = false
+            piperPhonemizeInitialize(context.applicationContext)
+            val cfg = OfflineTtsConfig(
+                model = OfflineTtsModelConfig(
+                    vits = OfflineTtsVitsModelConfig(
+                        model = File(dir, "$voiceId.onnx").path,
+                        tokens = File(dir, "tokens.txt").path,
+                    ),
+                    numThreads = 2,
+                ),
+            )
+            tts = OfflineTts(config = cfg)
+            voiceDir = dir.path
+            ready = true
+            TLog.i("TTS", "voice $voiceId loaded (lang=${tts?.lang()}, rate=${tts?.sampleRate()})")
+        }
+    }
+
+    fun stop() {
+        stopped = true
+        track?.let { runCatching { it.pause(); it.flush() } }
+    }
+
+    /** Speaks [text] and returns when playback finished or [stop] was called. */
+    suspend fun speak(text: String, speed: Float = 1f) = withContext(Dispatchers.Default) {
+        val engine = tts ?: error("voice not loaded")
+        if (text.isBlank()) return@withContext
+        stopped = false
+        val rate = engine.sampleRate()
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT), rate))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        track = t
+        t.play()
+        var written = 0L
+        try {
+            val lang = engine.lang().ifEmpty { "en-us" }
+            val ph = piperPhonemizeText(text, lang) ?: error("phonemizer failed")
+            val codepoints = try { Array(ph.numSentences) { i -> ph.getPhonemes(i) } } finally { ph.close() }
+            val gen = GenerationConfig(sid = 0, speed = speed, phonemeCodepoints = codepoints)
+            engine.generateWithConfigAndCallback("", gen) { samples ->
+                if (stopped) return@generateWithConfigAndCallback 0
+                // write in 40 ms chunks so the level follows the audio actually being played
+                val chunk = rate / 25
+                var i = 0
+                while (i < samples.size && !stopped) {
+                    val n = minOf(chunk, samples.size - i)
+                    var sum = 0.0
+                    for (k in i until i + n) sum += samples[k] * samples[k]
+                    _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
+                    t.write(samples, i, n, AudioTrack.WRITE_BLOCKING)
+                    i += n
+                }
+                written += samples.size
+                if (stopped) 0 else 1
+            }
+            // wait for the tail of the buffer to play out
+            while (!stopped && t.playbackHeadPosition < written) Thread.sleep(20)
+        } finally {
+            _level.value = 0f
+            runCatching { t.stop() }
+            t.release()
+            track = null
+        }
+    }
+
+    fun release() { tts?.release(); tts = null; ready = false }
+}

@@ -1,0 +1,186 @@
+package dev.trinity
+
+import android.content.Context
+import dev.trinity.cluster.ClusterNode
+import dev.trinity.cluster.Discovery
+import dev.trinity.cluster.MemberInfo
+import dev.trinity.core.ConfigStore
+import dev.trinity.core.DeviceProbe
+import dev.trinity.core.DeviceStatus
+import dev.trinity.core.PowerMonitor
+import dev.trinity.core.Role
+import dev.trinity.core.RolePolicy
+import dev.trinity.core.TLog
+import dev.trinity.intelligence.Brain
+import dev.trinity.intelligence.LlamaRuntime
+import dev.trinity.memory.ConversationStore
+import dev.trinity.models.Downloader
+import dev.trinity.models.ModelCatalog
+import dev.trinity.voice.PiperTts
+import dev.trinity.voice.VoicePipeline
+import dev.trinity.voice.WhisperStt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Wires the engines together on one device and keeps them in line with the device's effective
+ * roles. Lives in the Application, independent of any Activity (spec §18); the foreground
+ * [dev.trinity.service.TrinityService] keeps the process alive.
+ */
+class TrinityRuntime(val context: Context) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val store = ConfigStore(context, scope)
+    val power = PowerMonitor(context)
+    val downloader = Downloader(context, scope)
+    val conversation = ConversationStore(context)
+    val discovery = Discovery(context)
+    val llama = LlamaRuntime(context, scope)
+    val stt = WhisperStt(context, scope)
+    val tts = PiperTts(context)
+
+    private val _roles = MutableStateFlow<Set<Role>>(emptySet())
+    /** Roles this device holds right now (portable mode can change them at any time). */
+    val roles: StateFlow<Set<Role>> = _roles
+
+    val cluster = ClusterNode(store, conversation, discovery, scope) { selfInfo() }
+    val brain = Brain(store, conversation, cluster, llama, { _roles.value }, { ensureLocalModel() })
+    val voice = VoicePipeline(context, store, cluster, brain, stt, tts, scope) { store.current.onboarded }
+
+    private val _portableEvent = MutableStateFlow("")
+    val portableEvent: StateFlow<String> = _portableEvent
+
+    @Volatile private var draining = false
+    /** Model loaded on demand (standalone fallback) stays loaded until this time. */
+    @Volatile private var onDemandUntil = 0L
+    private var started = false
+    private val modelMutex = Mutex()
+    private var supervisor: Job? = null
+
+    fun selfInfo(): MemberInfo {
+        val c = store.current
+        val p = power.state.value
+        val (tot, free) = DeviceProbe.memInfoMb(context)
+        val ls = llama.state.value
+        return MemberInfo(
+            deviceId = c.deviceId, name = c.deviceName.ifBlank { DeviceProbe.modelName() }, room = c.room,
+            roles = _roles.value, priority = c.priority,
+            status = DeviceStatus(
+                model = DeviceProbe.modelName(), androidSdk = android.os.Build.VERSION.SDK_INT,
+                cpuVariant = DeviceProbe.cpuVariant, cores = DeviceProbe.cores(), bigCores = DeviceProbe.bigCores(),
+                ramTotalMb = tot, ramFreeMb = free, storageFreeMb = DeviceProbe.storageFreeMb(context),
+                batteryPercent = p.batteryPercent, charging = p.charging, temperatureC = p.temperatureC,
+                cpuLoad = DeviceProbe.cpuLoad(),
+                llmModel = ls.modelId, llmReady = ls.ready && Role.INFERENCE_WORKER in _roles.value && !draining,
+                sttReady = stt.ready, ttsReady = tts.ready,
+                tokensPerSecond = brain.lastTokensPerSecond, activeRequests = brain.active.get(), draining = draining,
+                addresses = DeviceProbe.ipv4Addresses(),
+            ),
+        )
+    }
+
+    @Synchronized
+    fun start() {
+        if (started) return
+        started = true
+        TLog.i("Runtime", "start on ${DeviceProbe.modelName()} (${DeviceProbe.cpuVariant}, ${DeviceProbe.cores()} cores)")
+        power.start()
+        cluster.localServe = { msgs, max, onDelta -> brain.serveLocal(msgs, max, onDelta) }
+        cluster.onAnnounce = { voice.announce(it) }
+        cluster.start()
+        recomputeRoles()
+        supervisor = scope.launch { superviseLoop() }
+        scope.launch { power.state.collect { recomputeRoles() } }
+        scope.launch { store.config.collect { recomputeRoles() } }
+        voice.start()
+    }
+
+    /** Applies portable mode: effective roles from wanted roles, power state and the cluster. */
+    fun recomputeRoles() {
+        val c = store.current
+        val p = power.state.value
+        val next = RolePolicy.effectiveRoles(c.wantedRoles, c.portableMode, p, cluster.otherInferenceOnline(), c.portableLocalInferenceMinBattery)
+        val prev = _roles.value
+        if (next == prev) return
+        _roles.value = next
+        if (prev.isNotEmpty()) {
+            val msg = when {
+                Role.INFERENCE_WORKER in prev && Role.INFERENCE_WORKER !in next -> "Off the charger: this phone is now a voice satellite; answers come from the other Trinity devices."
+                Role.INFERENCE_WORKER !in prev && Role.INFERENCE_WORKER in next -> "Back on the charger: this phone computes answers again."
+                Role.COORDINATOR in prev && Role.COORDINATOR !in next -> "Coordinator role handed to a docked device."
+                else -> "Roles: ${next.joinToString { it.name.lowercase() }}"
+            }
+            _portableEvent.value = msg
+            TLog.i("Portable", "roles ${prev.map { it.name }} -> ${next.map { it.name }} (charging=${p.charging}, battery=${p.batteryPercent}%)")
+        }
+        cluster.nudge()
+    }
+
+    /** Keeps models and native servers in line with the roles. */
+    private suspend fun superviseLoop() {
+        while (scope.isActive) {
+            runCatching { reconcile() }.onFailure { TLog.w("Runtime", "reconcile", it) }
+            delay(3000)
+        }
+    }
+
+    private suspend fun reconcile() {
+        val c = store.current
+        if (!c.onboarded) return
+        val roles = _roles.value
+        val sys = c.system
+        // speech models: every voice satellite needs STT + TTS locally (audio never leaves the device)
+        if (Role.VOICE_SATELLITE in roles || Role.STANDALONE in roles) {
+            ModelCatalog.byId(sys.sttModelId)?.let { spec ->
+                if (ModelCatalog.isInstalled(context, spec)) { if (!stt.ready && stt.available()) stt.start(ModelCatalog.localPath(context, spec)) }
+                else downloader.ensure(spec)
+            }
+            ModelCatalog.byId(sys.voiceId)?.let { spec ->
+                if (ModelCatalog.isInstalled(context, spec)) tts.load(ModelCatalog.localPath(context, spec), spec.id)
+                else downloader.ensure(spec)
+            }
+        }
+        // inference: start the model when this device is an inference worker, drain and stop it when not
+        val llmSpec = ModelCatalog.byId(sys.llmModelId)
+        if (Role.INFERENCE_WORKER in roles && c.inference != "external" && llmSpec != null) {
+            draining = false
+            if (ModelCatalog.isInstalled(context, llmSpec)) {
+                if (!llama.state.value.ready || llama.state.value.modelId != llmSpec.id) {
+                    if (!llama.state.value.loading) { llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec)); cluster.nudge() }
+                }
+            } else downloader.ensure(llmSpec)
+        } else if ((llama.state.value.ready || llama.state.value.loading) && System.currentTimeMillis() > onDemandUntil) {
+            // portable mode: announce draining so the coordinator re-dispatches running requests, then stop
+            if (!draining) { draining = true; cluster.nudge(); delay(1500) }
+            llama.stop(); TLog.i("Portable", "local model unloaded to save battery")
+            cluster.nudge()
+        }
+    }
+
+    /** Loads the local model on demand (standalone fallback, e.g. carried out of the house). */
+    suspend fun ensureLocalModel(): Boolean = modelMutex.withLock {
+        if (llama.state.value.ready) { onDemandUntil = System.currentTimeMillis() + 120_000; return true }
+        val spec = ModelCatalog.byId(store.current.system.llmModelId) ?: return false
+        if (!ModelCatalog.isInstalled(context, spec)) return false
+        draining = false
+        onDemandUntil = System.currentTimeMillis() + 120_000
+        return llama.start(spec.id, ModelCatalog.localPath(context, spec))
+    }
+
+    fun stop() {
+        voice.stop()
+        cluster.stop()
+        power.stop()
+        stt.stop()
+        scope.launch { llama.stop() }
+        started = false
+    }
+}

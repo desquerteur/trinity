@@ -1,0 +1,84 @@
+package dev.trinity.core
+
+import kotlinx.serialization.Serializable
+
+/** Roles a device can take; one device may hold several at once (spec §3). */
+@Serializable
+enum class Role { VOICE_SATELLITE, INFERENCE_WORKER, COORDINATOR, API_HOST, STANDALONE }
+
+/**
+ * Settings shared by every device of one Trinity system (one identity). The coordinator owns
+ * them and pushes them to all members; [version] increases with every change.
+ */
+@Serializable
+data class SystemConfig(
+    val version: Long = 0,
+    val assistantName: String = "Trinity",
+    val personality: String = DEFAULT_PERSONALITY,
+    val language: String = "de",
+    val voiceId: String = "de_DE-kerstin-low",
+    val wakeWord: String = "hey_jarvis",
+    val llmModelId: String = "qwen2.5-1.5b-instruct-q4_k_m",
+    val sttModelId: String = "whisper-base-q5_1",
+    val memoryEnabled: Boolean = true,
+    val arbitrationWindowMs: Int = 400,
+) {
+    companion object {
+        const val DEFAULT_PERSONALITY =
+            "You are {name}, a friendly, calm and concise voice assistant that lives on several phones " +
+                "in one home. You are one single personality, even though you speak through different devices. " +
+                "Answer in the language the user speaks. Keep spoken answers short (one to three sentences) " +
+                "unless the user asks for detail. Never use markdown, lists or emojis - your answer is read aloud."
+    }
+}
+
+/** Per-device settings (never synced). */
+@Serializable
+data class DeviceConfig(
+    val onboarded: Boolean = false,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val room: String = "",
+    /** Roles the user wants this device to have; the effective roles also depend on power state. */
+    val wantedRoles: Set<Role> = setOf(Role.VOICE_SATELLITE, Role.INFERENCE_WORKER, Role.COORDINATOR, Role.STANDALONE),
+    /** Portable mode (spec addendum): keep running off the charger and switch roles automatically. */
+    val portableMode: Boolean = true,
+    /** On battery, keep local inference only if no other inference node is online and battery is at least this. */
+    val portableLocalInferenceMinBattery: Int = 40,
+    val wakeSensitivity: Float = 0f,
+    val priority: Int = 0,
+    val followUpSeconds: Int = 6,
+    val speechRate: Float = 1.0f,
+    val muted: Boolean = false,
+    val inference: String = "auto", // auto | local | cluster | external
+    val externalBaseUrl: String = "",
+    val externalModel: String = "",
+    val externalApiKeyEnc: String = "",
+    val eyeColor: Long = 0xFF5EE7FF,
+    val eyeShape: String = "soft", // soft | round | narrow
+    val animationSpeed: Float = 1.0f,
+    val brightness: Float = 1.0f,
+    val orientation: String = "auto", // auto | portrait | landscape
+    val standby: String = "eyes_dim", // eyes | eyes_dim | black | clock | clock_date
+    val standbyAfterSeconds: Int = 90,
+    val nightMode: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    /** Extra coordinator addresses (host:port), e.g. Tailscale IPs, tried when mDNS finds nothing. */
+    val remoteHosts: List<String> = emptyList(),
+    // --- membership (set by pairing) ---
+    val systemId: String = "",
+    val systemName: String = "",
+    val systemKeyEnc: String = "",
+    val term: Long = 0,
+    val knownMembers: List<KnownMember> = emptyList(),
+    val system: SystemConfig = SystemConfig(),
+)
+
+/** Last known reachability of another member, used to find the coordinator again after failures. */
+@Serializable
+data class KnownMember(
+    val deviceId: String,
+    val name: String,
+    val addresses: List<String>,
+    val port: Int,
+)

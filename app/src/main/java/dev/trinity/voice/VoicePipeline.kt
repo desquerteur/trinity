@@ -1,0 +1,287 @@
+package dev.trinity.voice
+
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import dev.trinity.cluster.ClusterNode
+import dev.trinity.core.ConfigStore
+import dev.trinity.core.TLog
+import dev.trinity.intelligence.Brain
+import dev.trinity.intelligence.SentenceSplitter
+import dev.trinity.intelligence.speakable
+import dev.trinity.voice.wakeword.MicroWakeWordDetector
+import dev.trinity.voice.wakeword.WakeWordCatalog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import java.nio.ByteOrder
+
+/** States of the face (spec §5); each reflects a real system state. */
+enum class EyeState { SLEEPING, IDLE, AWAKENING, LISTENING, UNDERSTANDING, THINKING, SPEAKING, HAPPY, CONFUSED, ERROR, MUTED, DISCONNECTED }
+
+data class VoiceStatus(
+    val state: EyeState = EyeState.IDLE,
+    val caption: String = "",
+    val lastHeard: String = "",
+    val lastAnswer: String = "",
+    val micLevel: Float = 0f,
+    val micActive: Boolean = false,
+)
+
+/**
+ * Trinity Voice Engine: wake word -> arbitration -> recording with end-of-speech detection ->
+ * whisper.cpp -> Brain (llama.cpp, streamed) -> Piper, sentence by sentence while the model is
+ * still generating. Follow-up questions without a new wake word, barge-in with the wake word,
+ * push-to-talk. Audio before the wake word never leaves the device and is never stored.
+ */
+class VoicePipeline(
+    private val context: Context,
+    private val store: ConfigStore,
+    private val cluster: ClusterNode,
+    private val brain: Brain,
+    private val stt: WhisperStt,
+    private val tts: PiperTts,
+    private val scope: CoroutineScope,
+    private val enabled: () -> Boolean,
+) {
+    private val _status = MutableStateFlow(VoiceStatus())
+    val status: StateFlow<VoiceStatus> = _status
+    @Volatile private var pushToTalk = false
+    @Volatile private var cancelTurn = false
+    private var thread: Thread? = null
+    private var detector: MicroWakeWordDetector? = null
+    private var detectorKey = ""
+    @Volatile var lastInteraction = System.currentTimeMillis(); private set
+
+    fun start() {
+        if (thread?.isAlive == true) return
+        thread = Thread({ runLoop() }, "trinity-voice").apply { priority = Thread.MAX_PRIORITY; start() }
+    }
+
+    fun stop() { thread?.interrupt(); thread = null }
+
+    fun triggerPushToTalk() { pushToTalk = true; lastInteraction = System.currentTimeMillis() }
+
+    /** Stops speaking / the current turn (tap on the eyes while Trinity talks). */
+    fun interrupt() { cancelTurn = true; tts.stop() }
+
+    /** Speaks an announcement (from another device or the coordinator). */
+    fun announce(text: String) {
+        scope.launch(Dispatchers.Default) {
+            if (!tts.ready) return@launch
+            set(EyeState.SPEAKING, text)
+            runCatching { tts.speak(text, store.current.speechRate) }
+            set(EyeState.IDLE)
+        }
+    }
+
+    private fun set(s: EyeState, caption: String = _status.value.caption) {
+        _status.value = _status.value.copy(state = s, caption = caption)
+    }
+
+    private fun hasMic() = ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun runLoop() {
+        val mic = AudioInput(echoCancel = true)
+        val ep = Endpointer()
+        try {
+            while (!Thread.currentThread().isInterrupted) {
+                val c = store.current
+                if (c.muted || !hasMic() || !enabled()) {
+                    mic.stop()
+                    _status.value = _status.value.copy(micActive = false, micLevel = 0f)
+                    set(if (c.muted || !hasMic()) EyeState.MUTED else EyeState.IDLE)
+                    Thread.sleep(300)
+                    continue
+                }
+                val key = "${c.system.wakeWord}/${c.wakeSensitivity}"
+                if (detector == null || key != detectorKey) {
+                    detector?.close()
+                    detector = MicroWakeWordDetector(listOf(WakeWordCatalog.load(context, c.system.wakeWord, c.wakeSensitivity)))
+                    detectorKey = key
+                    TLog.i(TAG, "wake word ${c.system.wakeWord}")
+                }
+                try { mic.start() } catch (t: Throwable) { TLog.e(TAG, "mic", t); set(EyeState.ERROR, "Microphone unavailable"); Thread.sleep(2000); continue }
+                _status.value = _status.value.copy(micActive = true)
+                if (_status.value.state == EyeState.MUTED || _status.value.state == EyeState.ERROR) set(EyeState.IDLE, "")
+
+                val frame = mic.read()
+                val level = AudioInput.levelDb(frame)
+                _status.value = _status.value.copy(micLevel = ((level + 60f) / 60f).coerceIn(0f, 1f))
+                var triggered = false
+                var confidence = 1f
+                if (pushToTalk) { pushToTalk = false; triggered = true }
+                else {
+                    ep.trackNoise(level)
+                    val det = detector!!.detect(frame.duplicate().order(ByteOrder.LITTLE_ENDIAN))
+                    if (det != null) { triggered = true; confidence = det.probability; TLog.i(TAG, "wake word (p=${"%.2f".format(det.probability)})") }
+                }
+                if (!triggered) continue
+
+                lastInteraction = System.currentTimeMillis()
+                set(EyeState.AWAKENING, "")
+                val snr = ep.snrDb(level)
+                val win = runBlocking { cluster.arbitrate(confidence, level, snr, inSession = false) }
+                if (!win) {
+                    TLog.i(TAG, "another device answers")
+                    detector!!.reset()
+                    set(EyeState.IDLE, "")
+                    continue
+                }
+                conversation(mic, ep)
+                detector!!.reset()
+                lastInteraction = System.currentTimeMillis()
+                if (_status.value.state !in setOf(EyeState.ERROR, EyeState.CONFUSED)) set(EyeState.IDLE)
+            }
+        } catch (_: InterruptedException) {
+        } catch (t: Throwable) {
+            TLog.e(TAG, "voice loop crashed", t)
+            set(EyeState.ERROR, t.message ?: "voice error")
+        } finally {
+            mic.stop()
+            detector?.close(); detector = null
+        }
+    }
+
+    /** One or more turns: listen, transcribe, answer, then listen again for a follow-up. */
+    private fun conversation(mic: AudioInput, ep: Endpointer) {
+        var followUp = false
+        while (!Thread.currentThread().isInterrupted) {
+            cancelTurn = false
+            val c = store.current
+            set(EyeState.LISTENING, if (followUp) "" else "")
+            playCue()
+            val pcm = record(mic, ep, if (followUp) c.followUpSeconds * 1000 else 7000) ?: return
+            if (cancelTurn) return
+            if (!stt.ready) { set(EyeState.ERROR, "Speech recognition is not ready yet"); speakSafe(notReadyText()); return }
+            set(EyeState.UNDERSTANDING, "")
+            val text = runCatching { runBlocking { stt.transcribe(pcm, c.system.language) } }
+                .onFailure { TLog.e(TAG, "stt", it) }.getOrNull()
+            if (text.isNullOrBlank() || text.length < 2) {
+                if (followUp) return
+                set(EyeState.CONFUSED, "?")
+                Thread.sleep(1200)
+                return
+            }
+            TLog.i(TAG, "heard ${text.length} chars")
+            _status.value = _status.value.copy(lastHeard = text, caption = text)
+            if (!answer(mic, text)) return
+            followUp = true
+        }
+    }
+
+    /** Records until end of speech; null if nobody spoke. */
+    private fun record(mic: AudioInput, ep: Endpointer, noSpeechTimeoutMs: Int): ShortArray? {
+        ep.reset()
+        val out = ShortArrayBuilder()
+        // short pre-roll is not kept: recording starts after the wake word / cue
+        while (!Thread.currentThread().isInterrupted && !cancelTurn) {
+            val f = mic.read()
+            val level = AudioInput.levelDb(f)
+            _status.value = _status.value.copy(micLevel = ((level + 60f) / 60f).coerceIn(0f, 1f))
+            out.add(f)
+            when (ep.push(level, 20, noSpeechTimeoutMs)) {
+                Endpointer.Result.TIMEOUT_NO_SPEECH -> return null
+                Endpointer.Result.END, Endpointer.Result.MAX_LENGTH -> return out.toArray()
+                else -> {}
+            }
+        }
+        return null
+    }
+
+    /** Streams the answer into TTS sentence by sentence. Returns false if the turn was aborted. */
+    private fun answer(mic: AudioInput, userText: String): Boolean {
+        set(EyeState.THINKING, userText)
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        val full = StringBuilder()
+        var failed: Throwable? = null
+        val splitter = SentenceSplitter()
+        val gen: Job = scope.launch(Dispatchers.IO) {
+            try {
+                brain.answer(
+                    userText,
+                    onDelta = { d -> full.append(d); splitter.push(d).forEach { sentences.send(it) } },
+                    onReset = { full.clear(); splitter.flush() },
+                )
+                splitter.flush()?.let { sentences.send(it) }
+            } catch (t: Throwable) {
+                failed = t
+            } finally {
+                sentences.close()
+            }
+        }
+        val speaker: Job = scope.launch(Dispatchers.Default) {
+            for (s in sentences) {
+                if (cancelTurn) break
+                val clean = speakable(s)
+                if (clean.isBlank()) continue
+                set(EyeState.SPEAKING, clean)
+                if (tts.ready) runCatching { tts.speak(clean, store.current.speechRate) }.onFailure { TLog.e(TAG, "tts", it) }
+            }
+        }
+        // keep listening for the wake word while thinking/speaking: barge-in
+        val det = detector!!
+        det.reset()
+        while ((gen.isActive || speaker.isActive) && !Thread.currentThread().isInterrupted) {
+            val f = mic.read()
+            if (cancelTurn) break
+            if (det.detect(f.duplicate().order(ByteOrder.LITTLE_ENDIAN)) != null) {
+                TLog.i(TAG, "barge-in")
+                cancelTurn = true
+                break
+            }
+        }
+        if (cancelTurn) {
+            tts.stop(); gen.cancel(); speaker.cancel()
+            cancelTurn = false
+            return true // listen again immediately (barge-in)
+        }
+        failed?.let {
+            TLog.e(TAG, "answer failed", it)
+            set(EyeState.ERROR, it.message ?: "error")
+            speakSafe(if (store.current.system.language == "en") "Sorry, I could not get an answer." else "Entschuldige, ich konnte gerade keine Antwort bekommen.")
+            return false
+        }
+        _status.value = _status.value.copy(lastAnswer = full.toString())
+        set(EyeState.HAPPY)
+        Thread.sleep(250)
+        return true
+    }
+
+    private fun notReadyText() = if (store.current.system.language == "en") "I am still loading my speech models." else "Ich lade noch meine Sprachmodelle."
+
+    private fun speakSafe(t: String) {
+        if (!tts.ready) return
+        runCatching { runBlocking { tts.speak(t, store.current.speechRate) } }
+    }
+
+    private fun playCue() {
+        runCatching {
+            val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 35)
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 80)
+            Thread.sleep(90)
+            tg.release()
+        }
+    }
+
+    private class ShortArrayBuilder {
+        private var data = ShortArray(16000 * 4)
+        private var n = 0
+        fun add(b: java.nio.ByteBuffer) {
+            val sb = b.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val k = sb.remaining()
+            if (n + k > data.size) data = data.copyOf(maxOf(data.size * 2, n + k))
+            sb.get(data, n, k); n += k
+        }
+        fun toArray(): ShortArray = data.copyOf(n)
+    }
+
+    companion object { private const val TAG = "Voice" }
+}

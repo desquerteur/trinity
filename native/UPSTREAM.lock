@@ -1,0 +1,3 @@
+# Pinned upstream commits for native builds (sourced by build-android.sh)
+LLAMA_CPP_COMMIT=0a069810e605f3d5486bfea489164dba46647614
+WHISPER_CPP_COMMIT=197887742188b0ca0368e350b6815e57a80e1375

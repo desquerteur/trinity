@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cluster traffic between Trinity devices is end-to-end encrypted at the application layer
+     (AES-GCM with the system key); the local inference servers listen on loopback only.
+     Model downloads use HTTPS. Cleartext is therefore allowed for LAN/loopback endpoints and for
+     user-configured local servers such as Ollama or LM Studio. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

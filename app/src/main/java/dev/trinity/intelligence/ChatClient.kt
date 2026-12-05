@@ -1,0 +1,132 @@
+package dev.trinity.intelligence
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+@Serializable
+data class ChatMessage(val role: String, val content: String)
+
+data class ChatResult(val text: String, val tokens: Int, val tokensPerSecond: Float)
+
+/**
+ * Minimal OpenAI-compatible chat client with SSE streaming. Used for the local llama-server and
+ * for user-configured endpoints (Ollama, LM Studio, external llama.cpp, cloud providers).
+ */
+object ChatClient {
+    suspend fun stream(
+        baseUrl: String,
+        model: String,
+        messages: List<ChatMessage>,
+        apiKey: String? = null,
+        maxTokens: Int = 256,
+        temperature: Float = 0.7f,
+        onDelta: suspend (String) -> Unit,
+    ): ChatResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("stream", true)
+            put("max_tokens", maxTokens)
+            put("temperature", temperature.toDouble())
+            put("messages", JSONArray().apply { messages.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) } })
+        }
+        val c = URL(baseUrl.trimEnd('/') + "/chat/completions").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true
+        c.connectTimeout = 5000; c.readTimeout = 120_000
+        c.setRequestProperty("Content-Type", "application/json")
+        c.setRequestProperty("Accept", "text/event-stream")
+        if (!apiKey.isNullOrBlank()) c.setRequestProperty("Authorization", "Bearer $apiKey")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val code = c.responseCode
+        if (code != 200) {
+            val err = runCatching { c.errorStream.bufferedReader().readText() }.getOrDefault("")
+            c.disconnect()
+            error("LLM HTTP $code ${err.take(200)}")
+        }
+        val sb = StringBuilder()
+        var tokens = 0
+        var tps = 0f
+        val t0 = System.nanoTime()
+        try {
+            c.inputStream.bufferedReader().use { r ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val line = r.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data == "[DONE]") break
+                    val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    obj.optJSONObject("timings")?.let { tps = it.optDouble("predicted_per_second", 0.0).toFloat() }
+                    val choice = obj.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                    val delta = choice.optJSONObject("delta")?.optString("content", "") ?: ""
+                    if (delta.isNotEmpty()) {
+                        tokens++
+                        sb.append(delta)
+                        onDelta(delta)
+                    }
+                }
+            }
+        } finally {
+            c.disconnect()
+        }
+        if (tps == 0f && tokens > 0) tps = tokens / ((System.nanoTime() - t0) / 1e9f)
+        ChatResult(sb.toString(), tokens, tps)
+    }
+}
+
+/** Splits streamed text into speakable sentences as soon as they are complete. */
+class SentenceSplitter {
+    private val buf = StringBuilder()
+
+    fun push(delta: String): List<String> {
+        buf.append(delta)
+        val out = mutableListOf<String>()
+        while (true) {
+            val idx = findBoundary(buf)
+            if (idx < 0) break
+            val s = buf.substring(0, idx + 1).trim()
+            buf.delete(0, idx + 1)
+            if (s.isNotBlank()) out += s
+        }
+        return out
+    }
+
+    fun flush(): String? = buf.toString().trim().also { buf.clear() }.ifBlank { null }
+
+    private fun findBoundary(s: CharSequence): Int {
+        for (i in s.indices) {
+            val ch = s[i]
+            if (ch == '\n') return i
+            if (ch == '.' || ch == '!' || ch == '?' || ch == ';' || ch == ':') {
+                // need a following space to be sure the sentence ended (not "3.5" or "z.B.")
+                if (i + 1 < s.length && s[i + 1] == ' ') {
+                    // avoid splitting after single letters / short abbreviations and ordinals ("1. ")
+                    val wordStart = s.lastIndexOf(' ', i - 1).let { if (it < 0) 0 else it + 1 }
+                    val word = s.subSequence(wordStart, i)
+                    if (word.length <= 1 || word.all { it.isDigit() }) continue
+                    if (i >= 20) return i
+                }
+            }
+        }
+        return -1
+    }
+
+    private fun CharSequence.lastIndexOf(c: Char, from: Int): Int {
+        var i = from
+        while (i >= 0) { if (this[i] == c) return i; i-- }
+        return -1
+    }
+}
+
+/** Strips markdown that would be read aloud literally. */
+fun speakable(s: String): String = s
+    .replace(Regex("[*_`#>]+"), "")
+    .replace(Regex("\\[(.*?)]\\(.*?\\)"), "$1")
+    .replace(Regex("\\s+"), " ")
+    .trim()
