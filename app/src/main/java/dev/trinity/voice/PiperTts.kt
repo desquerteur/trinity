@@ -79,10 +79,32 @@ class PiperTts(private val context: Context) {
         track?.let { runCatching { it.pause(); it.flush() } }
     }
 
-    /** Speaks [text] and returns when playback finished or [stop] was called. */
-    suspend fun speak(text: String, speed: Float = 1f) = withContext(Dispatchers.Default) {
+    /**
+     * Speaks [text] and returns when playback finished or [stop] was called.
+     * The native generation runs on its own plain thread, never inside a cancellable coroutine:
+     * a Java exception pending when the JNI callback returns aborts the whole process (sherpa-onnx
+     * calls FindClass with the exception still set). Cancelling the caller only sets [stopped].
+     */
+    suspend fun speak(text: String, speed: Float = 1f) {
+        if (text.isBlank()) return
+        val done = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+        val th = Thread({
+            val err = runCatching { synchronized(speakLock) { speakBlocking(text, speed) } }.exceptionOrNull()
+            done.complete(err)
+        }, "trinity-tts")
+        th.start()
+        try {
+            done.await()?.let { throw it }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            stop()
+            throw c
+        }
+    }
+
+    private val speakLock = Any()
+
+    private fun speakBlocking(text: String, speed: Float) {
         val engine = tts ?: error("voice not loaded")
-        if (text.isBlank()) return@withContext
         stopped = false
         val rate = engine.sampleRate()
         val t = AudioTrack.Builder()
@@ -100,20 +122,26 @@ class PiperTts(private val context: Context) {
             val codepoints = try { Array(ph.numSentences) { i -> ph.getPhonemes(i) } } finally { ph.close() }
             val gen = GenerationConfig(sid = 0, speed = speed, phonemeCodepoints = codepoints)
             engine.generateWithConfigAndCallback("", gen) { samples ->
-                if (stopped) return@generateWithConfigAndCallback 0
-                // write in 40 ms chunks so the level follows the audio actually being played
-                val chunk = rate / 25
-                var i = 0
-                while (i < samples.size && !stopped) {
-                    val n = minOf(chunk, samples.size - i)
-                    var sum = 0.0
-                    for (k in i until i + n) sum += samples[k] * samples[k]
-                    _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
-                    t.write(samples, i, n, AudioTrack.WRITE_BLOCKING)
-                    i += n
+                // Must never throw: a pending exception here aborts the process natively.
+                try {
+                    if (stopped) return@generateWithConfigAndCallback 0
+                    // write in 40 ms chunks so the level follows the audio actually being played
+                    val chunk = rate / 25
+                    var i = 0
+                    while (i < samples.size && !stopped) {
+                        val n = minOf(chunk, samples.size - i)
+                        var sum = 0.0
+                        for (k in i until i + n) sum += samples[k] * samples[k]
+                        _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
+                        if (t.write(samples, i, n, AudioTrack.WRITE_BLOCKING) < 0) { stopped = true; break }
+                        i += n
+                    }
+                    written += samples.size
+                    if (stopped) 0 else 1
+                } catch (e: Throwable) {
+                    stopped = true
+                    0
                 }
-                written += samples.size
-                if (stopped) 0 else 1
             }
             // wait for the tail of the buffer to play out
             while (!stopped && t.playbackHeadPosition < written) Thread.sleep(20)
