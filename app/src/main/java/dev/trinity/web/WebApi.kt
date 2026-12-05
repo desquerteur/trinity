@@ -57,7 +57,7 @@ class WebApi(private val rt: TrinityRuntime) {
                         sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
                         sttEngine = b.optString("sttEngine", s.sttEngine).takeIf { it in setOf("android", "whisper") } ?: s.sttEngine,
                         memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
-                    )
+                    ).let { sharedFrom(b, it) }
                 }
                 ok(JSONObject())
             }
@@ -85,12 +85,11 @@ class WebApi(private val rt: TrinityRuntime) {
                         portableMode = if (b.has("portableMode")) b.getBoolean("portableMode") else c.portableMode,
                         muted = if (b.has("muted")) b.getBoolean("muted") else c.muted,
                         wakeSensitivity = if (b.has("wakeSensitivity")) b.getDouble("wakeSensitivity").toFloat().coerceIn(-0.2f, 0.2f) else c.wakeSensitivity,
-                        speechRate = if (b.has("speechRate")) b.getDouble("speechRate").toFloat().coerceIn(0.6f, 1.6f) else c.speechRate,
-                        followUpSeconds = if (b.has("followUpSeconds")) b.getInt("followUpSeconds").coerceIn(0, 30) else c.followUpSeconds,
                         remoteHosts = b.optJSONArray("remoteHosts")?.let { a -> (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() } } ?: c.remoteHosts,
-                        updateChannel = b.optString("updateChannel", c.updateChannel).takeIf { it in setOf("prerelease", "stable") } ?: c.updateChannel,
                     )
                 }
+                // speaking rate, follow-up and update channel are shared by all devices since 0.3.4
+                if (b.has("speechRate") || b.has("followUpSeconds") || b.has("updateChannel")) rt.cluster.updateSystemConfig { s -> sharedFrom(b, s) }
                 rt.cluster.nudge()
                 ok(JSONObject())
             }
@@ -256,7 +255,7 @@ class WebApi(private val rt: TrinityRuntime) {
                 .put("webUrl", webUrl).put("localName", localName))
             .put("system", JSONObject().put("version", s.version).put("assistantName", s.assistantName).put("personality", s.personality)
                 .put("language", s.language).put("voiceId", s.voiceId).put("wakeWord", s.wakeWord).put("llmModelId", s.llmModelId)
-                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)
+                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds).put("eyeColor", String.format("#%06X", s.eyeColor and 0xFFFFFF)).put("eyeShape", s.eyeShape).put("animationSpeed", s.animationSpeed.toDouble()).put("standby", s.standby).put("standbyAfterSeconds", s.standbyAfterSeconds).put("nightMode", s.nightMode).put("updateChannel", s.updateChannel).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)
                 .put("pinSet", s.webPinHash.isNotEmpty()))
             .put("cluster", JSONObject().put("paired", v.paired).put("systemName", v.systemName).put("term", v.term)
                 .put("coordinatorId", v.coordinatorId ?: "").put("connected", v.connected).put("lastEvent", v.lastEvent)
@@ -289,8 +288,8 @@ class WebApi(private val rt: TrinityRuntime) {
             })
             .put("deviceSettings", JSONObject().put("inference", c.inference).put("externalBaseUrl", c.externalBaseUrl).put("externalModel", c.externalModel)
                 .put("hasExternalKey", c.externalApiKeyEnc.isNotEmpty()).put("portableMode", c.portableMode).put("muted", c.muted)
-                .put("wakeSensitivity", c.wakeSensitivity.toDouble()).put("speechRate", c.speechRate.toDouble()).put("followUpSeconds", c.followUpSeconds)
-                .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", c.updateChannel).put("room", c.room).put("deviceName", c.deviceName))
+                .put("wakeSensitivity", c.wakeSensitivity.toDouble()).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds)
+                .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", s.updateChannel).put("room", c.room).put("deviceName", c.deviceName))
             .put("update", JSONObject().put("current", rt.updates.versionName).put("phase", upd.phase).put("message", upd.message)
                 .put("offer", upd.offer?.let { JSONObject().put("versionName", it.versionName).put("notes", it.notes) } ?: JSONObject.NULL))
             .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", "").put("wifiBand", net.wifiBand))
@@ -300,3 +299,16 @@ class WebApi(private val rt: TrinityRuntime) {
         const val LOCAL_NAME = "trinity.local"
     }
 }
+
+/** The settings every device shares since 0.3.4, taken from a web request body where present. */
+private fun sharedFrom(b: JSONObject, s: dev.trinity.core.SystemConfig): dev.trinity.core.SystemConfig = s.copy(
+    speechRate = if (b.has("speechRate")) b.getDouble("speechRate").toFloat().coerceIn(0.6f, 1.6f) else s.speechRate,
+    followUpSeconds = if (b.has("followUpSeconds")) b.getInt("followUpSeconds").coerceIn(0, 30) else s.followUpSeconds,
+    updateChannel = b.optString("updateChannel", s.updateChannel).takeIf { it in setOf("prerelease", "stable") } ?: s.updateChannel,
+    eyeColor = b.optString("eyeColor", "").removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.let { 0xFF000000L or it } ?: s.eyeColor,
+    eyeShape = b.optString("eyeShape", s.eyeShape).takeIf { it in setOf("soft", "round", "narrow") } ?: s.eyeShape,
+    animationSpeed = if (b.has("animationSpeed")) b.getDouble("animationSpeed").toFloat().coerceIn(0.5f, 2f) else s.animationSpeed,
+    standby = b.optString("standby", s.standby).takeIf { it in setOf("eyes", "eyes_dim", "black", "clock", "clock_date") } ?: s.standby,
+    standbyAfterSeconds = if (b.has("standbyAfterSeconds")) b.getInt("standbyAfterSeconds").coerceIn(10, 3600) else s.standbyAfterSeconds,
+    nightMode = if (b.has("nightMode")) b.getBoolean("nightMode") else s.nightMode,
+)

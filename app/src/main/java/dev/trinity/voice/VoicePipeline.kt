@@ -78,7 +78,7 @@ class VoicePipeline(
         scope.launch(Dispatchers.Default) {
             if (!tts.ready) return@launch
             set(EyeState.SPEAKING, text)
-            runCatching { tts.speak(text, store.current.speechRate) }
+            runCatching { tts.speak(text, store.current.system.speechRate) }
             set(EyeState.IDLE)
         }
     }
@@ -159,7 +159,7 @@ class VoicePipeline(
             val c = store.current
             set(EyeState.LISTENING, "")
             playCue()
-            val timeout = if (followUp) c.followUpSeconds * 1000 else 7000
+            val timeout = if (followUp) c.system.followUpSeconds * 1000 else 7000
             var text: String? = null
             var useWhisper = c.system.sttEngine == "whisper" || !androidStt.available()
             if (!useWhisper) {
@@ -260,7 +260,7 @@ class VoicePipeline(
                 val clean = speakable(s)
                 if (clean.isBlank()) continue
                 set(EyeState.SPEAKING, clean)
-                if (tts.ready) runCatching { tts.speak(clean, store.current.speechRate) }.onFailure { TLog.e(TAG, "tts", it) }
+                if (tts.ready) runCatching { tts.speak(clean, store.current.system.speechRate) }.onFailure { TLog.e(TAG, "tts", it) }
             }
         }
         // keep listening for the wake word while thinking/speaking: barge-in
@@ -296,7 +296,7 @@ class VoicePipeline(
 
     private fun speakSafe(t: String) {
         if (!tts.ready) return
-        runCatching { runBlocking { tts.speak(t, store.current.speechRate) } }
+        runCatching { runBlocking { tts.speak(t, store.current.system.speechRate) } }
     }
 
     private fun playCue() {

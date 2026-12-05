@@ -54,12 +54,12 @@ fun SettingsScreen(onBack: () -> Unit) {
         Section("Wake word (all devices)") {
             Choice(WakeWordCatalog.list(ctx).map { it.id to it.phrase }, sys.wakeWord) { w -> setSys { it.copy(wakeWord = w) } }
             SliderRow("Sensitivity (this device)", cfg.wakeSensitivity, -0.2f..0.2f, { if (it > 0.02f) "higher" else if (it < -0.02f) "lower" else "default" }) { v -> set { it.copy(wakeSensitivity = v) } }
-            SliderRow("Follow-up window", cfg.followUpSeconds.toFloat(), 0f..15f, { "${it.toInt()} s" }) { v -> set { it.copy(followUpSeconds = v.toInt()) } }
+            SliderRow("Follow-up window (all devices)", sys.followUpSeconds.toFloat(), 0f..15f, { "${it.toInt()} s" }) { v -> setSys { it.copy(followUpSeconds = v.toInt()) } }
             SwitchRow("Microphone muted", cfg.muted) { v -> set { it.copy(muted = v) } }
         }
         Section("Voice") {
             Choice(ModelCatalog.of(ModelKind.TTS).map { it.id to it.title }, sys.voiceId) { v -> setSys { it.copy(voiceId = v) } }
-            SliderRow("Speaking rate (this device)", cfg.speechRate, 0.6f..1.6f, { "%.1fx".format(it) }) { v -> set { it.copy(speechRate = v) } }
+            SliderRow("Speaking rate (all devices)", sys.speechRate, 0.6f..1.6f, { "%.1fx".format(it) }) { v -> setSys { it.copy(speechRate = v) } }
         }
         Section("Models") {
             Hint("Language model of the system:")
@@ -153,28 +153,28 @@ fun SettingsScreen(onBack: () -> Unit) {
             Hint("Used when the home network is not reachable: with Tailscale/WireGuard on both phones, a carried phone stays connected from outside.")
             SecondaryButton("Save addresses") { set { it.copy(remoteHosts = remote.split(',', ' ', '\n').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) } }
         }
-        Section("Appearance (this device)") {
+        Section("Appearance (all devices; brightness and rotation per device)") {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(0xFF5EE7FF, 0xFF7CFFB2, 0xFFFFC857, 0xFFFF7AD9, 0xFFB69CFF, 0xFFFFFFFF).forEach { col ->
                     Box(
                         Modifier.size(34.dp).background(Color(col), CircleShape)
-                            .border(if (cfg.eyeColor == col) 3.dp else 0.dp, Color.White, CircleShape)
-                            .clickable { set { it.copy(eyeColor = col) } }
+                            .border(if (sys.eyeColor == col) 3.dp else 0.dp, Color.White, CircleShape)
+                            .clickable { setSys { it.copy(eyeColor = col) } }
                     )
                 }
             }
-            Choice(listOf("soft" to "Soft", "round" to "Round", "narrow" to "Narrow"), cfg.eyeShape) { v -> set { it.copy(eyeShape = v) } }
+            Choice(listOf("soft" to "Soft", "round" to "Round", "narrow" to "Narrow"), sys.eyeShape) { v -> setSys { it.copy(eyeShape = v) } }
             SliderRow("Brightness", cfg.brightness, 0.2f..1f, { "${(it * 100).toInt()} %" }) { v -> set { it.copy(brightness = v) } }
-            SliderRow("Animation speed", cfg.animationSpeed, 0.5f..2f, { "%.1fx".format(it) }) { v -> set { it.copy(animationSpeed = v) } }
+            SliderRow("Animation speed", sys.animationSpeed, 0.5f..2f, { "%.1fx".format(it) }) { v -> setSys { it.copy(animationSpeed = v) } }
             Choice(listOf("auto" to "Rotate automatically", "portrait" to "Portrait", "landscape" to "Landscape"), cfg.orientation) { v -> set { it.copy(orientation = v) } }
         }
-        Section("Standby") {
+        Section("Standby (all devices)") {
             Choice(
                 listOf("eyes" to "Eyes stay on", "eyes_dim" to "Dimmed eyes", "black" to "Black screen", "clock" to "Clock", "clock_date" to "Clock and date"),
-                cfg.standby,
-            ) { v -> set { it.copy(standby = v) } }
-            SliderRow("Standby after", cfg.standbyAfterSeconds.toFloat(), 10f..600f, { "${it.toInt()} s" }) { v -> set { it.copy(standbyAfterSeconds = v.toInt()) } }
-            SwitchRow("Night mode (22–7 h dimmer)", cfg.nightMode) { v -> set { it.copy(nightMode = v) } }
+                sys.standby,
+            ) { v -> setSys { it.copy(standby = v) } }
+            SliderRow("Standby after", sys.standbyAfterSeconds.toFloat(), 10f..600f, { "${it.toInt()} s" }) { v -> setSys { it.copy(standbyAfterSeconds = v.toInt()) } }
+            SwitchRow("Night mode (22–7 h dimmer)", sys.nightMode) { v -> setSys { it.copy(nightMode = v) } }
             SwitchRow("Keep screen on", cfg.keepScreenOn, "Recommended on a charger. Off: Android turns the display off; Trinity keeps listening.") { v -> set { it.copy(keepScreenOn = v) } }
         }
         Section("Memory") {

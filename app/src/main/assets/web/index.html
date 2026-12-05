@@ -115,15 +115,26 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <p class="dim small">Applies to all devices in the system.</p>
   <label>Wake word</label><select name="wakeWord"></select>
   <label>Voice</label><select name="voiceId"></select>
+  <label>Speech rate <span id="oRate"></span></label><input type="range" name="speechRate" data-n="f" min="0.6" max="1.6" step="0.05">
+  <label>Follow-up listening (seconds, 0 = off)</label><input type="number" name="followUpSeconds" data-n="i" min="0" max="30">
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+ </form>
+ <form class="card" data-f="look">
+  <h3>Eyes &amp; standby</h3>
+  <p class="dim small">Applies to all devices in the system. Brightness and rotation stay per device (in the app).</p>
+  <label>Eye colour</label><input type="color" name="eyeColor" style="width:64px;height:36px;padding:2px">
+  <label>Eye shape</label><select name="eyeShape"><option value="soft">Soft</option><option value="round">Round</option><option value="narrow">Narrow</option></select>
+  <label>Animation speed</label><input type="range" name="animationSpeed" data-n="f" min="0.5" max="2" step="0.1">
+  <label>Standby</label><select name="standby"><option value="eyes">Eyes stay on</option><option value="eyes_dim">Dimmed eyes</option><option value="black">Black screen</option><option value="clock">Clock</option><option value="clock_date">Clock and date</option></select>
+  <label>Standby after (seconds)</label><input type="number" name="standbyAfterSeconds" data-n="i" min="10" max="3600">
+  <label class="chk"><input type="checkbox" name="nightMode">Night mode (22–7 h dimmer)</label>
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
  </form>
  <form class="card" data-f="vdev">
   <h3>This device</h3>
   <p class="dim small">Only for the phone serving this page (<span class="jDevName"></span>).</p>
-  <label>Speech rate <span id="oRate"></span></label><input type="range" name="speechRate" data-n="f" min="0.6" max="1.6" step="0.05">
   <label>Wake sensitivity <span id="oSens"></span></label><input type="range" name="wakeSensitivity" data-n="f" min="-0.2" max="0.2" step="0.01">
   <div class="dim small">Higher = triggers more easily (more false alarms).</div>
-  <label>Follow-up listening (seconds, 0 = off)</label><input type="number" name="followUpSeconds" data-n="i" min="0" max="30">
   <label class="chk"><input type="checkbox" name="muted">Microphone muted</label>
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
   <div class="small jOthers"></div>
@@ -370,10 +381,12 @@ function renderVoice(sy){
  if(canFill(f)){
   setOpts(f.elements.wakeWord,(S.wakeWords||[]).map(w=>[w.id,w.phrase||w.id]),sy.wakeWord);
   setOpts(f.elements.voiceId,modelOpts('TTS',ttsFilt(sy)),sy.voiceId);
+  fill(f,sy);
  }
+ const k=F('look');if(canFill(k))fill(k,sy);
  const g=F('vdev');if(canFill(g)){fill(g,S.deviceSettings||{});rangeOut()}
 }
-function rangeOut(){const g=F('vdev');$('#oRate').textContent='('+(+g.elements.speechRate.value).toFixed(2)+'×)';const v=+g.elements.wakeSensitivity.value;$('#oSens').textContent='('+(v>0?'+':'')+v.toFixed(2)+')'}
+function rangeOut(){const g=F('vdev'),h=F('vsys');$('#oRate').textContent='('+(+h.elements.speechRate.value).toFixed(2)+'×)';const v=+g.elements.wakeSensitivity.value;$('#oSens').textContent='('+(v>0?'+':'')+v.toFixed(2)+')'}
 function renderModels(sy){
  const f=F('msys');
  if(canFill(f)){
@@ -432,6 +445,7 @@ function renderUpdate(){
 const saves={
  assistant:f=>api('/api/system',collect(f)),
  vsys:f=>api('/api/system',collect(f)),
+ look:f=>api('/api/system',collect(f)),
  msys:f=>api('/api/system',collect(f)),
  vdev:f=>api('/api/device',collect(f)),
  dev:f=>{const o=collect(f);o.remoteHosts=f.elements.remoteHosts.value.split(',').map(s=>s.trim()).filter(Boolean);

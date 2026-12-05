@@ -30,6 +30,19 @@ data class SystemConfig(
     val mcpServers: List<McpServer> = emptyList(),
     /** sha256(salt + PIN) protecting the web UI; empty = no PIN. */
     val webPinHash: String = "",
+    // --- shared by all devices since 0.3.4 (were per device before) ---
+    val speechRate: Float = 1.0f,
+    val followUpSeconds: Int = 6,
+    val eyeColor: Long = 0xFF5EE7FF,
+    val eyeShape: String = "soft", // soft | round | narrow
+    val animationSpeed: Float = 1.0f,
+    val standby: String = "eyes_dim", // eyes | eyes_dim | black | clock | clock_date
+    val standbyAfterSeconds: Int = 90,
+    val nightMode: Boolean = true,
+    /** Update channel: "prerelease" (default while Trinity is 0.x) or "stable". */
+    val updateChannel: String = "prerelease",
+    /** True once the coordinator copied its old per-device values into the fields above. */
+    val sharedSeeded: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =

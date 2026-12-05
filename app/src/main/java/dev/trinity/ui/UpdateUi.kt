@@ -20,6 +20,7 @@ import dev.trinity.TrinityApp
 import dev.trinity.update.UpdateSource
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.launch
 
 private fun sourceLabel(s: UpdateSource) = when (s) {
     is UpdateSource.GitHub -> "from GitHub"
@@ -41,8 +42,8 @@ fun UpdateSection() {
         }
         Choice(
             listOf("prerelease" to "Test builds (pre-releases, newest features)", "stable" to "Stable releases only"),
-            cfg.updateChannel,
-        ) { v -> rt.store.updateAsync { it.copy(updateChannel = v) }; rt.updates.check(manual = true) }
+            cfg.system.updateChannel,
+        ) { v -> rt.scope.launch { rt.cluster.updateSystemConfig { it.copy(updateChannel = v) }; rt.updates.check(manual = true) } }
         Hint("Trinity checks every 6 hours. If another phone of your system already has the new version, this phone takes it from there over Wi-Fi. Every update is checked against Trinity's signing key and only installed after you confirm it.")
     }
 }

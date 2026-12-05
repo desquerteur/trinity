@@ -94,7 +94,7 @@ class TrinityRuntime(val context: Context) {
             .onFailure { stop() }
     }
     val voice = VoicePipeline(context, store, cluster, brain, stt, androidStt, tts, scope) { store.current.onboarded }
-    val updates = UpdateManager(context, scope, { store.current.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
+    val updates = UpdateManager(context, scope, { store.current.system.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
 
     private val _portableEvent = MutableStateFlow("")
     val portableEvent: StateFlow<String> = _portableEvent
@@ -181,7 +181,19 @@ class TrinityRuntime(val context: Context) {
         val c = store.current
         if (!c.onboarded) return
         val roles = _roles.value
-        val sys = c.system
+        // 0.3.4 migration: the coordinator (or a lone device) carries its old per-device look and
+        // voice settings over into the shared system config once, so nobody loses their choices.
+        if (!c.system.sharedSeeded && (cluster.view.value.isCoordinator || c.systemId.isEmpty())) {
+            cluster.updateSystemConfig {
+                it.copy(
+                    speechRate = c.speechRate, followUpSeconds = c.followUpSeconds, eyeColor = c.eyeColor,
+                    eyeShape = c.eyeShape, animationSpeed = c.animationSpeed, standby = c.standby,
+                    standbyAfterSeconds = c.standbyAfterSeconds, nightMode = c.nightMode,
+                    updateChannel = c.updateChannel, sharedSeeded = true,
+                )
+            }
+        }
+        val sys = store.current.system
         // speech models: every voice satellite needs STT + TTS locally (audio never leaves the device)
         if (Role.VOICE_SATELLITE in roles || Role.STANDALONE in roles) {
             ModelCatalog.byId(sys.sttModelId)?.let { spec ->

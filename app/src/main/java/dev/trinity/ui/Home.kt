@@ -61,9 +61,9 @@ fun Home(onNavigate: (String) -> Unit) {
 
     val active = voice.state !in setOf(EyeState.IDLE, EyeState.SLEEPING, EyeState.MUTED, EyeState.DISCONNECTED)
     val idleFor = now - rt.voice.lastInteraction
-    val standby = !active && !menu && idleFor > cfg.standbyAfterSeconds * 1000L
+    val standby = !active && !menu && idleFor > cfg.system.standbyAfterSeconds * 1000L
     val hour = SimpleDateFormat("H", Locale.US).format(Date(now)).toInt()
-    val night = cfg.nightMode && (hour >= 22 || hour < 7)
+    val night = cfg.system.nightMode && (hour >= 22 || hour < 7)
     val shownState = when {
         voice.state == EyeState.IDLE && view.paired && !view.connected && cfg.knownMembers.any { it.deviceId != cfg.deviceId } -> EyeState.DISCONNECTED
         standby && voice.state == EyeState.IDLE -> EyeState.SLEEPING
@@ -82,20 +82,20 @@ fun Home(onNavigate: (String) -> Unit) {
             onLongClick = { menu = true },
         )
     ) {
-        val showEyes = !(standby && (cfg.standby == "black" || cfg.standby.startsWith("clock")))
+        val showEyes = !(standby && (cfg.system.standby == "black" || cfg.system.standby.startsWith("clock")))
         if (showEyes) {
             Eyes(
-                shownState, level, Color(cfg.eyeColor), Modifier.fillMaxSize(),
-                brightness = cfg.brightness * (if (night) 0.5f else 1f), speed = cfg.animationSpeed, shape = cfg.eyeShape,
-                dim = standby && cfg.standby == "eyes_dim",
+                shownState, level, Color(cfg.system.eyeColor), Modifier.fillMaxSize(),
+                brightness = cfg.brightness * (if (night) 0.5f else 1f), speed = cfg.system.animationSpeed, shape = cfg.system.eyeShape,
+                dim = standby && cfg.system.standby == "eyes_dim",
             )
         }
-        if (standby && cfg.standby.startsWith("clock")) {
+        if (standby && cfg.system.standby.startsWith("clock")) {
             // OLED burn-in protection: the clock drifts slowly across the screen
             val shift = ((now / 60000) % 7).toInt() - 3
             Column(Modifier.align(Alignment.Center).padding(start = (shift * 6).coerceAtLeast(0).dp, top = (shift * -5).coerceAtLeast(0).dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)), color = Color(cfg.eyeColor).copy(alpha = if (night) 0.35f else 0.8f), fontSize = 88.sp)
-                if (cfg.standby == "clock_date") Text(SimpleDateFormat("EEEE, d. MMMM", Locale.getDefault()).format(Date(now)), color = TextDim, fontSize = 18.sp)
+                Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)), color = Color(cfg.system.eyeColor).copy(alpha = if (night) 0.35f else 0.8f), fontSize = 88.sp)
+                if (cfg.system.standby == "clock_date") Text(SimpleDateFormat("EEEE, d. MMMM", Locale.getDefault()).format(Date(now)), color = TextDim, fontSize = 18.sp)
             }
         }
 
@@ -103,7 +103,7 @@ fun Home(onNavigate: (String) -> Unit) {
         val micColor = when {
             !voice.micActive -> Color(0xFF55606A)
             voice.state == EyeState.LISTENING -> Color.White
-            else -> Color(cfg.eyeColor).copy(alpha = 0.6f)
+            else -> Color(cfg.system.eyeColor).copy(alpha = 0.6f)
         }
         Box(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 14.dp).size(8.dp).background(micColor, CircleShape))
 
