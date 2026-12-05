@@ -57,6 +57,7 @@ class WebApi(private val rt: TrinityRuntime) {
                         sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
                         sttEngine = b.optString("sttEngine", s.sttEngine).takeIf { it in setOf("android", "whisper") } ?: s.sttEngine,
                         memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
+                        searchUrl = b.optString("searchUrl", s.searchUrl).trim().takeIf { it.isEmpty() || it.startsWith("http") } ?: s.searchUrl,
                     ).let { sharedFrom(b, it) }
                 }
                 ok(JSONObject())
@@ -171,7 +172,8 @@ class WebApi(private val rt: TrinityRuntime) {
                 val answer = rt.brain.answer(text, {}, {})
                 // "speak": true reads the answer aloud on this phone (web UI "ask aloud", voice output test)
                 if (b.optBoolean("speak", false)) rt.voice.announce(dev.trinity.intelligence.speakable(answer))
-                ok(JSONObject().put("answer", answer).put("source", rt.brain.lastSource))
+                val sources = org.json.JSONArray().apply { rt.brain.lastSources.forEach { put(JSONObject().put("title", it.title).put("url", it.url)) } }
+                ok(JSONObject().put("answer", answer).put("source", rt.brain.lastSource).put("sources", sources))
             }
         }
 

@@ -514,7 +514,8 @@ async function loadLog(quiet){
 function bubble(cls,text,src){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;if(src){const s=document.createElement('span');s.className='src';s.textContent=src;d.appendChild(s)}const c=$('#chatLog');c.appendChild(d);c.scrollTop=c.scrollHeight;return d}
 async function chat(){
  const i=$('#chatIn'),t=i.value.trim();if(!t)return;i.value='';bubble('u',t);const w=bubble('b','…');
- try{const j=await api('/api/chat',{text:t,speak:$('#chatSpeak').checked});w.textContent=j.answer||'(no answer)';if(j.source){const s=document.createElement('span');s.className='src';s.textContent='via '+j.source;w.appendChild(s)}}
+ try{const j=await api('/api/chat',{text:t,speak:$('#chatSpeak').checked});w.textContent=j.answer||'(no answer)';if(j.source){const s=document.createElement('span');s.className='src';s.textContent='via '+j.source;w.appendChild(s)}
+ (j.sources||[]).forEach((x,n)=>{const a=document.createElement('a');a.className='src';a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent=(n?'':'Sources: ')+x.title;a.style.display='block';w.appendChild(a)})}
  catch(e){w.textContent='Error: '+e.message;w.classList.add('err')}
 }
 

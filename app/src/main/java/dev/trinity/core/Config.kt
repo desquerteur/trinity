@@ -43,6 +43,8 @@ data class SystemConfig(
     val updateChannel: String = "prerelease",
     /** True once the coordinator copied its old per-device values into the fields above. */
     val sharedSeeded: Boolean = false,
+    /** Optional SearXNG instance for web research (JSON API); empty = DuckDuckGo, no key needed. */
+    val searchUrl: String = "",
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =

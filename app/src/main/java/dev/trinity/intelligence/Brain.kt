@@ -85,6 +85,8 @@ class Brain(
     val active = AtomicInteger(0)
     @Volatile var lastTokensPerSecond = 0f; private set
     @Volatile var lastSource = ""; private set
+    /** Web sources behind the last answer (empty if none were used). */
+    @Volatile var lastSources: List<WebResearch.Source> = emptyList(); private set
 
     fun systemPrompt(): String {
         val c = store.current
@@ -99,8 +101,8 @@ class Brain(
             else "\nYou cannot control smart-home devices yet (no tools are connected); say so honestly if asked.")
     }
 
-    fun buildMessages(userText: String): List<ChatMessage> {
-        val msgs = mutableListOf(ChatMessage("system", systemPrompt()))
+    fun buildMessages(userText: String, live: WebResearch.Findings? = null): List<ChatMessage> {
+        val msgs = mutableListOf(ChatMessage("system", systemPrompt() + (live?.let { "\n\n" + WebResearch.contextMessage(it) } ?: "")))
         if (store.current.system.memoryEnabled) {
             conversation.recent(12).forEach { msgs += ChatMessage(if (it.role == "assistant") "assistant" else "user", it.text) }
         }
@@ -125,7 +127,25 @@ class Brain(
      */
     suspend fun answer(userText: String, onDelta: suspend (String) -> Unit, onReset: suspend () -> Unit): String {
         val c = store.current
-        val messages = buildMessages(userText)
+        lastSources = emptyList()
+        // time and date come straight from the clock - fast and never made up
+        val kind = WebResearch.classify(userText)
+        if (kind == WebResearch.Kind.TIME || kind == WebResearch.Kind.DATE) {
+            val text = WebResearch.clockAnswer(kind, c.system.language)
+            lastSource = "clock"
+            onDelta(text)
+            remember(userText, text)
+            return text
+        }
+        // live data (weather, news, web search) goes into the prompt before the model runs
+        val live = if (kind != null) {
+            val t0 = System.currentTimeMillis()
+            WebResearch.research(userText, c.system.language, c.system.searchUrl).also {
+                TLog.i("Web", if (it == null) "research ($kind) found nothing" else "research ($kind) ${it.text.length} chars, ${it.sources.size} sources in ${System.currentTimeMillis() - t0} ms")
+            }
+        } else null
+        lastSources = live?.sources.orEmpty()
+        val messages = buildMessages(userText, live)
         val maxTokens = 220
         val roles = effectiveRoles()
         val tools = runCatching { mcpTools() }.getOrDefault(emptyList())
@@ -162,15 +182,19 @@ class Brain(
                 serveLocal(messages, maxTokens, onDelta).text
             }
         }
-        val now = System.currentTimeMillis()
-        if (c.system.memoryEnabled) {
-            cluster.appendTurns(
-                listOf(
-                    Turn(UUID.randomUUID().toString(), "user", userText, c.deviceId, c.deviceName, now),
-                    Turn(UUID.randomUUID().toString(), "assistant", text.trim(), c.deviceId, c.deviceName, now + 1),
-                )
-            )
-        }
+        remember(userText, text)
         return text
+    }
+
+    private suspend fun remember(userText: String, text: String) {
+        val c = store.current
+        if (!c.system.memoryEnabled) return
+        val now = System.currentTimeMillis()
+        cluster.appendTurns(
+            listOf(
+                Turn(UUID.randomUUID().toString(), "user", userText, c.deviceId, c.deviceName, now),
+                Turn(UUID.randomUUID().toString(), "assistant", text.trim(), c.deviceId, c.deviceName, now + 1),
+            )
+        )
     }
 }
