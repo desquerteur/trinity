@@ -17,6 +17,7 @@ import io.ktor.http.ContentType
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondFile
@@ -276,15 +277,31 @@ class ClusterNode(
     // ===================================================================== server
 
     private fun startServer() {
-        server = embeddedServer(CIO, port = CLUSTER_PORT, host = "0.0.0.0") { module() }.also { it.start(wait = false) }
+        val guard = kotlinx.coroutines.CoroutineExceptionHandler { _, t -> TLog.e(TAG, "cluster server error: ${t.message}"); server = null }
+        server = guardedServer(CLUSTER_PORT, guard) { module() }
         TLog.i(TAG, "cluster server on :$CLUSTER_PORT")
         // Web UI without a port in the URL, if this Android build lets apps bind port 80.
-        server80 = runCatching {
-            embeddedServer(CIO, port = 80, host = "0.0.0.0") { routing { extraRoutes() } }.also { it.start(wait = false) }
-        }.onFailure { TLog.i(TAG, "port 80 not available (${it.message}); web UI on :$CLUSTER_PORT") }.getOrNull()
+        // Probe synchronously first: Ktor binds asynchronously, and a failed bind there would be an
+        // uncaught exception that kills the app (0.2.0 crashed this way on phones that refuse port 80).
+        val canBind80 = runCatching { java.net.ServerSocket(80).close() }
+            .onFailure { TLog.i(TAG, "port 80 not available (${it.message}); web UI on :$CLUSTER_PORT") }.isSuccess
+        server80 = if (!canBind80) null else runCatching {
+            val guard = kotlinx.coroutines.CoroutineExceptionHandler { _, t -> TLog.w(TAG, "port 80 server stopped: ${t.message}"); port80 = false }
+            guardedServer(80, guard) { routing { extraRoutes() } }
+        }.onFailure { TLog.i(TAG, "port 80 server failed (${it.message})") }.getOrNull()
         port80 = server80 != null
         if (port80) TLog.i(TAG, "web UI also on :80")
     }
+
+    /** Embedded server whose coroutines report errors to [guard] instead of crashing the process. */
+    private fun guardedServer(port: Int, guard: kotlinx.coroutines.CoroutineExceptionHandler, mod: io.ktor.server.application.Application.() -> Unit): EmbeddedServer<*, *> =
+        embeddedServer(CIO, io.ktor.server.application.serverConfig {
+            parentCoroutineContext = guard
+            module(mod)
+        }) {
+            val p = port
+            connector { this.port = p; this.host = "0.0.0.0" }
+        }.also { it.start(wait = false) }
 
     private fun io.ktor.server.application.Application.module() {
             install(ServerWebSockets) {
