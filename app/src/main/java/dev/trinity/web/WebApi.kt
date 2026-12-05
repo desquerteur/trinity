@@ -253,6 +253,10 @@ class WebApi(private val rt: TrinityRuntime) {
                 .put("isCoordinator", v.isCoordinator).put("versionName", rt.updates.versionName).put("versionCode", rt.updates.versionCode)
                 .put("addresses", JSONArray(net.lanAddresses.ifEmpty { dev.trinity.core.DeviceProbe.ipv4Addresses() }))
                 .put("webUrl", webUrl).put("localName", localName))
+            .put("voice", rt.voice.status.value.let { vs ->
+                JSONObject().put("state", vs.state.name).put("lastHeard", vs.lastHeard).put("lastAnswer", vs.lastAnswer)
+                    .put("sttUsed", vs.sttUsed).put("sttMs", vs.sttMs).put("googleAvailable", rt.androidStt.available())
+            })
             .put("system", JSONObject().put("version", s.version).put("assistantName", s.assistantName).put("personality", s.personality)
                 .put("language", s.language).put("voiceId", s.voiceId).put("wakeWord", s.wakeWord).put("llmModelId", s.llmModelId)
                 .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds).put("eyeColor", String.format("#%06X", s.eyeColor and 0xFFFFFF)).put("eyeShape", s.eyeShape).put("animationSpeed", s.animationSpeed.toDouble()).put("standby", s.standby).put("standbyAfterSeconds", s.standbyAfterSeconds).put("nightMode", s.nightMode).put("updateChannel", s.updateChannel).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)

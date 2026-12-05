@@ -95,6 +95,9 @@ class MicroWakeWordDetector(private val models: List<MicroWakeWordModel>) : Auto
 
     fun reset() = models.forEach { it.reset() }
 
+    /** Highest averaged probability since the last call, and the cutoff (for tuning logs). */
+    fun takePeak(): Pair<Float, Float> = models.maxByOrNull { it.peak }?.let { m -> (m.peak to m.cutoff).also { models.forEach { it.peak = 0f } } } ?: (0f to 1f)
+
     private fun fill(src: ByteBuffer) {
         val n = minOf(buffer.remaining(), src.remaining())
         if (n <= 0) return
@@ -120,6 +123,9 @@ class MicroWakeWordModel(
     private val outputScale: Float
     private val outputZeroPoint: Int
     private val probabilities = ArrayDeque<Float>(slidingWindowSize)
+    /** Highest window average seen since the detector last read it (near-miss logging). */
+    @Volatile var peak = 0f
+    val cutoff: Float get() = probabilityCutoff
 
     init {
         interpreter.allocateTensors()
@@ -142,6 +148,7 @@ class MicroWakeWordModel(
         if (probabilities.size == slidingWindowSize) probabilities.removeFirst()
         probabilities.add(p)
         val avg = probabilities.average().toFloat()
+        if (probabilities.size == slidingWindowSize && avg > peak) peak = avg
         return if (probabilities.size == slidingWindowSize && avg > probabilityCutoff) {
             probabilities.clear(); avg
         } else null

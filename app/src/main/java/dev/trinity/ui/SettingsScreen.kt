@@ -66,6 +66,9 @@ fun SettingsScreen(onBack: () -> Unit) {
             Choice(ModelCatalog.of(ModelKind.LLM).map { it.id to "${it.title} (${mb(it.sizeBytes / 1048576)}, ~${mb(it.ramMb.toLong())} RAM)" }, sys.llmModelId) { v -> setSys { it.copy(llmModelId = v) } }
             Hint("Speech recognition engine:")
             Choice(listOf("android" to "Android system recognizer (Google, live words) – default", "whisper" to "Whisper (local, offline)"), sys.sttEngine) { v -> setSys { it.copy(sttEngine = v) } }
+            val vs by rt.voice.status.collectAsState()
+            if (!rt.androidStt.available()) Hint("⚠ No system speech recognizer on this phone – Trinity uses Whisper.")
+            if (vs.sttUsed.isNotEmpty()) Hint("Last question: recognized by ${vs.sttUsed} in ${"%.1f".format(vs.sttMs / 1000f)} s – \"${vs.lastHeard.take(60)}\"")
             Hint("Whisper model (used when Whisper is selected and as offline fallback):")
             Choice(ModelCatalog.of(ModelKind.STT).map { it.id to it.title }, sys.sttModelId) { v -> setSys { it.copy(sttModelId = v) } }
             ModelCatalog.all.forEach { m ->

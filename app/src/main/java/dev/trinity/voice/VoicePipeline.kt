@@ -33,6 +33,10 @@ data class VoiceStatus(
     val lastAnswer: String = "",
     val micLevel: Float = 0f,
     val micActive: Boolean = false,
+    /** Recognizer used for the last utterance: "google", "whisper" or "whisper (fallback: …)". */
+    val sttUsed: String = "",
+    /** Text heard by the recognizer in the last utterance, with how long recognition took. */
+    val sttMs: Long = 0,
 )
 
 /**
@@ -55,6 +59,7 @@ class VoicePipeline(
     private val _status = MutableStateFlow(VoiceStatus())
     val status: StateFlow<VoiceStatus> = _status
     @Volatile private var pushToTalk = false
+    private var lastPeakLog = 0L
     @Volatile private var cancelTurn = false
     private var thread: Thread? = null
     private var detector: MicroWakeWordDetector? = null
@@ -123,6 +128,11 @@ class VoicePipeline(
                     ep.trackNoise(level)
                     val det = detector!!.detect(frame.duplicate().order(ByteOrder.LITTLE_ENDIAN))
                     if (det != null) { triggered = true; confidence = det.probability; TLog.i(TAG, "wake word (p=${"%.2f".format(det.probability)})") }
+                    else if (System.currentTimeMillis() - lastPeakLog > 3000) {
+                        lastPeakLog = System.currentTimeMillis()
+                        val (peak, cut) = detector!!.takePeak()
+                        if (peak >= cut * 0.5f) TLog.i(TAG, "wake near-miss p=${"%.2f".format(peak)} (cutoff ${"%.2f".format(cut)})")
+                    }
                 }
                 if (!triggered) continue
 
@@ -161,7 +171,10 @@ class VoicePipeline(
             playCue()
             val timeout = if (followUp) c.system.followUpSeconds * 1000 else 7000
             var text: String? = null
-            var useWhisper = c.system.sttEngine == "whisper" || !androidStt.available()
+            val googleAvailable = androidStt.available()
+            var useWhisper = c.system.sttEngine == "whisper" || !googleAvailable
+            var used = if (c.system.sttEngine != "whisper" && !googleAvailable) "whisper (fallback: no system recognizer)" else if (useWhisper) "whisper" else "google"
+            val t0 = System.currentTimeMillis()
             if (!useWhisper) {
                 when (val r = listenSystem(mic, c.system.language, timeout)) {
                     is AndroidStt.Result.Text -> text = r.text
@@ -169,6 +182,7 @@ class VoicePipeline(
                     is AndroidStt.Result.Failed -> {
                         TLog.w(TAG, "system recognizer failed (${r.error}), falling back to whisper")
                         useWhisper = true
+                        used = "whisper (fallback: system recognizer error ${r.error})"
                         set(EyeState.LISTENING, "")
                     }
                 }
@@ -188,8 +202,9 @@ class VoicePipeline(
                 Thread.sleep(1200)
                 return
             }
-            TLog.i(TAG, "heard ${text.length} chars")
-            _status.value = _status.value.copy(lastHeard = text, caption = text)
+            val ms = System.currentTimeMillis() - t0
+            TLog.i(TAG, "heard ${text.length} chars via $used in $ms ms")
+            _status.value = _status.value.copy(lastHeard = text, caption = text, sttUsed = used, sttMs = ms)
             if (!answer(mic, text)) return
             followUp = true
         }
@@ -205,6 +220,7 @@ class VoicePipeline(
             return androidStt.listen(
                 language = language,
                 noSpeechTimeoutMs = timeoutMs,
+                silenceMs = 1500, // Noriel: people pause mid-sentence; 0.9 s cut them off
                 cancelled = { cancelTurn || Thread.currentThread().isInterrupted },
                 onPartial = { p -> _status.value = _status.value.copy(state = EyeState.LISTENING, caption = p) },
                 onLevel = { l -> _status.value = _status.value.copy(micLevel = l) },
