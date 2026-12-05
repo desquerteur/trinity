@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -7,8 +7,8 @@ plugins {
 
 // Every release must raise versionCode, otherwise the in-app updater ignores it.
 // Test builds can override both: -PtrinityVersionName=0.1.1-rc1 -PtrinityVersionCode=2
-val trinityVersionName = (findProperty("trinityVersionName") as String?) ?: "0.3.5"
-val trinityVersionCode = (findProperty("trinityVersionCode") as String?)?.toInt() ?: 14
+val trinityVersionName = (findProperty("trinityVersionName") as String?) ?: "0.3.6"
+val trinityVersionCode = (findProperty("trinityVersionCode") as String?)?.toInt() ?: 15
 
 android {
     namespace = "dev.trinity"
