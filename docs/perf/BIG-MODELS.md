@@ -180,3 +180,34 @@ Raw local results: build/a51-lifecycle-baseline-0.3.32.json,
 build/a51-lifecycle-baseline-0.3.33.json, build/model-smoke-0.3.33.json.
 The A05s was unavailable; split startup, actual battery operation and the
 largest viable model above 2 tok/s remain unverified in this release.
+
+### A51 KV cache spot check · Trinity 0.3.34
+
+Same local Qwen2.5 1.5B Q4_K_M, 4,096 context, four threads, one slot,
+Flash Attention on, 388-token cold prompt and 64 generated tokens,
+28.2 °C. Only cache types differed. Native process memory from Android
+before the first request (PSS, not total system RAM or allocated KV bytes):
+
+| Profile | Native process PSS | Cold prefill | Cold decode | Warm decode median |
+| --- | ---: | ---: | ---: | ---: |
+| F16 K + V | 1,220.6 MiB | 38.23 s | 6.09 tok/s | 6.06 tok/s (3 runs) |
+| Q8_0 K + V | 1,170.9 MiB | 40.44 s | 5.83 tok/s | Not run |
+
+Q8 lowered the measured native process PSS by 49.7 MiB at that point. A live
+wake occurred during the Q8 test window, so the script stopped before warm
+repeats and the single Q8 speed value is a spot check, not a clean speed
+comparison. Native KV allocation messages were not captured; do not infer
+exact buffer sizes from PSS. Default was restored and confirmed ready.
+No switch was made to the system model or to combined compute.
+
+Raw local results: build/a51-kv-v0.3.34.json. Repeat Q8 and F16 under a quiet
+test window before choosing either as a default. The dashboard opt-in only
+affects explicit single-phone compute. A05s remains untested.
+
+Next artifact: [Unsloth Qwen3.5-2B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/blob/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf),
+1,280,835,840 bytes; expected SHA-256
+aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223.
+The [original weights](https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/LICENSE)
+and the conversion repo are Apache-2.0. The local benchmark copy matches
+the published SHA-256. The pinned native source supports
+the qwen35 architecture; neither phone has yet passed this artifact.
