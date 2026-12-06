@@ -185,6 +185,8 @@ class WebApi(private val rt: TrinityRuntime) {
 
         // timers, alarms and reminders of the phone serving the page
         get("/api/timers") { guarded { ok(timersJson()) } }
+        // settings by voice (0.3.22): what can be changed by saying it
+        get("/api/settings/voice") { guarded { ok(JSONObject().put("settings", rt.voiceSettings.registryJson())) } }
         post("/api/timers") {
             guarded {
                 val b = body()

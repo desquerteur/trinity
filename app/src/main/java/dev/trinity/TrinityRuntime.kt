@@ -99,8 +99,11 @@ class TrinityRuntime(val context: Context) {
     val timers = dev.trinity.timers.TimerManager(context, scope, { store.current.system.language }, { store.current.system.assistantName })
     val nameTraining = dev.trinity.voice.name.NameTraining(context, store, cluster, tts, voice)
 
+    val voiceSettings = dev.trinity.settings.VoiceSettings(this)
+
     init {
         brain.localCommand = { timers.handle(it) }
+        brain.settingsCommand = { voiceSettings.handle(it) }
         timers.ringer = { _, text -> voice.ring(text) }
         timers.stopper = { voice.stopRing() }
     }

@@ -89,6 +89,23 @@ class Brain(
     @Volatile var lastSources: List<WebResearch.Source> = emptyList(); private set
     /** Requests this device answers itself, without the LLM (timers, alarms, reminders); null = not one of them. */
     @Volatile var localCommand: ((String) -> String?)? = null
+    /** Settings by voice (0.3.22): answers the request after applying it, or null if it is not one. */
+    @Volatile var settingsCommand: (suspend (String) -> String?)? = null
+
+    /**
+     * Short deterministic completion (temperature 0) for helper prompts such as mapping a sentence to a
+     * setting: this phone's model if loaded, else the cluster; null if no model answers.
+     */
+    suspend fun quick(messages: List<ChatMessage>, maxTokens: Int = 60): String? = runCatching {
+        if (llama.state.value.ready) {
+            active.incrementAndGet()
+            try { ChatClient.stream(llama.baseUrl, llama.state.value.modelId, messages, null, maxTokens, 0f) { }.text } finally { active.decrementAndGet() }
+        } else if (cluster.canUseCluster && cluster.otherInferenceOnline()) {
+            val sb = StringBuilder()
+            val done = cluster.chat(messages, maxTokens, { d -> sb.append(d) }, { _ -> sb.clear() })
+            if (done.error != null) null else sb.toString()
+        } else null
+    }.onFailure { TLog.w("Brain", "quick completion failed: ${it.message}") }.getOrNull()
 
     fun systemPrompt(): String {
         val c = store.current
@@ -133,6 +150,13 @@ class Brain(
         // timers, alarms and reminders: understood and set here, deterministically, on this device
         runCatching { localCommand?.invoke(userText) }.onFailure { TLog.e("Brain", "local command", it) }.getOrNull()?.let { text ->
             lastSource = "timer"
+            onDelta(text)
+            remember(userText, text)
+            return text
+        }
+        // settings by voice: applied here through the cluster sync, confirmed aloud
+        runCatching { settingsCommand?.invoke(userText) }.onFailure { TLog.e("Brain", "settings command", it) }.getOrNull()?.let { text ->
+            lastSource = "settings"
             onDelta(text)
             remember(userText, text)
             return text
