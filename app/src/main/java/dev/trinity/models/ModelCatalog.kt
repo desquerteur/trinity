@@ -48,7 +48,10 @@ object ModelCatalog {
             val kind = runCatching { ModelKind.valueOf(c.kind) }.getOrNull() ?: return@mapNotNull null
             if (kind == ModelKind.TTS) return@mapNotNull null
             ModelSpec(c.id, kind, c.title.ifBlank { c.url.substringAfterLast('/') }, c.url, c.sizeBytes, c.sha256, "user-supplied", custom = true,
-                ramMb = if (kind == ModelKind.LLM && c.sizeBytes > 0) (c.sizeBytes / 1048576 * 13 / 10).toInt() + 300 else 0)
+                ramMb = ModelMemory.catalogRamMb(ModelMemory.estimatedRamMb(
+                    custom = true, llm = kind == ModelKind.LLM, ramMb = 0,
+                    declaredSizeBytes = c.sizeBytes, installedSizeBytes = 0,
+                )))
         }
     }
 
@@ -112,6 +115,21 @@ object ModelCatalog {
     /** Path of the usable model: the GGUF/bin file, or the extracted voice folder. */
     fun localPath(ctx: Context, spec: ModelSpec): File =
         if (spec.archive) File(dir(ctx), "vits-piper-${spec.id}") else File(dir(ctx), spec.fileName)
+
+    /**
+     * Conservative admission heuristic in MiB, not a guarantee of inference memory use.
+     * Unknown sizes must not be treated as zero RAM by automatic local fallback.
+     */
+    fun estimatedRamMb(context: Context, spec: ModelSpec): Long? {
+        val installedBytes = if (spec.custom && spec.kind == ModelKind.LLM) {
+            runCatching { localPath(context, spec).takeIf { it.isFile }?.length() ?: 0L }
+                .getOrDefault(0L)
+        } else 0L
+        return ModelMemory.estimatedRamMb(
+            custom = spec.custom, llm = spec.kind == ModelKind.LLM, ramMb = spec.ramMb,
+            declaredSizeBytes = spec.sizeBytes, installedSizeBytes = installedBytes,
+        )
+    }
 
     fun isInstalled(ctx: Context, spec: ModelSpec): Boolean {
         val p = localPath(ctx, spec)

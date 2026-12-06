@@ -16,6 +16,7 @@ import dev.trinity.intelligence.KvCacheProfile
 import dev.trinity.intelligence.LlamaRuntime
 import dev.trinity.intelligence.GgufInfo
 import dev.trinity.intelligence.ModelStartup
+import dev.trinity.intelligence.SplitRecovery
 import dev.trinity.intelligence.RpcWorker
 import dev.trinity.memory.ConversationStore
 import dev.trinity.models.Downloader
@@ -154,15 +155,13 @@ class TrinityRuntime(val context: Context) {
         val peers: List<Worker>,
     )
     private data class ModelPlan(val policy: ModelPolicy, val spec: ModelSpec, val split: Boolean)
-    private data class SplitFailure(val plan: ModelPlan, val retryAt: Long, val attempted: Boolean)
-    private var failedSplit: SplitFailure? = null // protected by modelStartup
+    private val splitRecovery = SplitRecovery<ModelPlan>(::now) // protected by modelStartup
     private val modelStartup = ModelStartup<ModelPlan>(
         CoroutineScope(scope.coroutineContext + Dispatchers.IO),
-        invalidate = llama::invalidate,
+        invalidate = { splitRecovery.invalidateServing(); llama.invalidate() },
         stop = llama::stop,
         ready = { plan ->
-            val retryDue = failedSplit?.let { it.plan == plan && now() >= it.retryAt } == true
-            llama.state.value.ready && llama.running && (!retryDue || brain.active.get() > 0)
+            splitRecovery.ready(plan, llama.state.value.ready, llama.running, brain.active.get())
         },
         valid = { plan -> modelPolicy() == plan.policy },
         onError = { TLog.w("Compute", "model lifecycle", it) },
@@ -311,7 +310,7 @@ class TrinityRuntime(val context: Context) {
         val policy = modelPolicy()
         if (!policy.enabled || !policy.worker || policy.wanted != spec || policy.computeMode != "auto") return
         val combinedFailed = synchronized(modelStartup) {
-            failedSplit?.let { it.plan.policy == policy && it.attempted } == true
+            modelPlan(policy, onDemand = false)?.let { splitRecovery.attempted(it) } == true
         }
         fun stillCurrent() = modelPolicy() == policy && llama.state.value === ls
         val me = store.current.deviceId
@@ -430,7 +429,11 @@ class TrinityRuntime(val context: Context) {
     }
 
     private suspend fun startModel(plan: ModelPlan, publish: (() -> Unit) -> Boolean): Boolean {
-        if (!publish { failedSplit = null }) return false
+        var attemptSplit = false
+        if (!publish {
+            splitRecovery.select(plan)
+            attemptSplit = splitRecovery.shouldAttemptSplit(plan)
+        }) return false
         suspend fun startLocal(spec: ModelSpec): Boolean {
             val file = ModelCatalog.localPath(context, spec)
             val requested = plan.policy.kvCacheProfile
@@ -442,7 +445,7 @@ class TrinityRuntime(val context: Context) {
             }
             if (ok) publish {
                 if (onDemandPolicy == plan.policy) onDemandUntil = now() + 120_000L
-                failedSplit = failedSplit?.copy(retryAt = now() + 30_000L)
+                splitRecovery.localReady(plan)
             }
             return ok
         }
@@ -452,6 +455,12 @@ class TrinityRuntime(val context: Context) {
             val alternate = fittingModel(plan.spec, skipWanted = true) ?: return false
             TLog.w("Compute", "experimental model unavailable; trying installed ${alternate.id}")
             return startLocal(alternate)
+        }
+        // A dead previously-ready split must not spend another split health timeout before local
+        // recovery. The same plan is quarantined briefly; never run its oversized model alone.
+        if (!attemptSplit) {
+            TLog.w("Compute", "combined plan in backoff; recovering locally before retry")
+            return fittingModel(plan.spec)?.let { startLocal(it) } ?: false
         }
         val members = cluster.view.value.members.associateBy { it.deviceId }
         // Probe only when starting a new process. Probing a serving one-client worker can get a
@@ -474,10 +483,10 @@ class TrinityRuntime(val context: Context) {
             TLog.i("Compute", "combined compute: $remote of $layers layers on ${workers.joinToString()} (free ${remoteFree} MB), rest here (free $localFree MB)")
             if (llama.start(plan.spec.id, file, rpc = workers, remoteLayers = remote,
                     disableReasoning = plan.spec.disableReasoning, publish = publish)
-            ) return true
+            ) return publish { splitRecovery.servingSplit(plan) }
         }
         // Publish failure/fallback only for this still-current plan, not for cancelled/stale RPC work.
-        if (!publish { failedSplit = SplitFailure(plan, now() + 30_000L, workers.isNotEmpty()) }) return false
+        if (!publish { splitRecovery.splitFailed(plan, workers.isNotEmpty()) }) return false
         TLog.w("Compute", "combined start unavailable; falling back to this phone alone")
         return fittingModel(plan.spec)?.let { startLocal(it) } ?: false
     }
@@ -507,13 +516,14 @@ class TrinityRuntime(val context: Context) {
      */
     private fun fittingModel(wanted: ModelSpec, skipWanted: Boolean = false): ModelSpec? {
         val (ramTotal, _) = DeviceProbe.memInfoMb(context)
-        fun fits(s: ModelSpec) = s.ramMb <= 0 || s.ramMb <= ramTotal * 0.6
-        if (!skipWanted && fits(wanted)) return wanted
+        fun estimate(s: ModelSpec) = ModelCatalog.estimatedRamMb(context, s)
+        fun fits(s: ModelSpec) = estimate(s)?.let { it > 0 && it <= ramTotal * 0.6 } == true
+        if (!skipWanted && fits(wanted) && ModelCatalog.isInstalled(context, wanted)) return wanted
         val alt = ModelCatalog.all
             .filter { it.kind == wanted.kind && it.id != wanted.id && !it.experimental && fits(it) && ModelCatalog.isInstalled(context, it) }
-            .maxByOrNull { it.ramMb }
+            .maxByOrNull { estimate(it) ?: 0L }
         if (skipWanted) return alt
-        if (lastFitWarn != wanted.id) TLog.w("Compute", "${wanted.id} needs ${wanted.ramMb} MB, too big for this phone alone ($ramTotal MB): " +
+        if (lastFitWarn != wanted.id) TLog.w("Compute", "${wanted.id} estimated RAM ${estimate(wanted) ?: "unknown"} MB, not safe for this phone alone ($ramTotal MB): " +
             (alt?.let { "using ${it.id}" } ?: "no smaller model installed"))
         lastFitWarn = wanted.id
         return alt

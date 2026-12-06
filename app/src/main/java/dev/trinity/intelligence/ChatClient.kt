@@ -2,8 +2,6 @@ package dev.trinity.intelligence
 
 import dev.trinity.core.TLog
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import org.json.JSONArray
@@ -92,21 +90,15 @@ object ChatClient {
             }
             streamStartNs = System.nanoTime()
             c.inputStream.bufferedReader().use { r ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val line = r.readLine() ?: break
-                    currentCoroutineContext().ensureActive()
-                    if (!line.startsWith("data:")) continue
-                    val data = line.removePrefix("data:").trim()
-                    if (data == "[DONE]") break
-                    val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                readChatStream(r, requireTerminal = localLlama) { chunk ->
+                    val obj = JSONObject(chunk.toString())
                     obj.optJSONObject("timings")?.let {
                         timings = it
                         tps = it.optDouble("predicted_per_second", 0.0).toFloat()
                     }
-                    val choice = obj.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                    val choice = obj.optJSONArray("choices")?.optJSONObject(0)
                     // org.json turns a JSON null into the string "null" (llama-server sends content:null in the first chunk)
-                    val delta = choice.optJSONObject("delta")?.let { d -> if (d.isNull("content")) "" else d.optString("content", "") } ?: ""
+                    val delta = choice?.optJSONObject("delta")?.let { d -> if (d.isNull("content")) "" else d.optString("content", "") } ?: ""
                     if (delta.isNotEmpty()) {
                         if (firstDeltaNs == 0L && delta.isNotBlank()) firstDeltaNs = System.nanoTime()
                         tokens++
