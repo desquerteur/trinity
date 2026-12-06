@@ -258,11 +258,15 @@ class TrinityRuntime(val context: Context) {
      */
     private fun rpcWorkers(): List<String> {
         val me = store.current.deviceId
+        // A worker serves one client at a time: while our llama-server is connected it refuses new
+        // connections, so workers already in use count as present without probing them again.
+        val inUse = llama.state.value.rpc.toSet()
+        fun alive(host: String, port: Int) = "$host:$port" in inUse || dev.trinity.intelligence.RpcWorker.reachable(host, port)
         val others = cluster.view.value.members
             .filter { it.deviceId != me && it.online && it.status.rpcPort > 0 && !it.status.draining && Role.INFERENCE_WORKER in it.roles }
-            .mapNotNull { m -> m.status.addresses.firstOrNull { dev.trinity.intelligence.RpcWorker.reachable(it, m.status.rpcPort) }?.let { "$it:${m.status.rpcPort}" } }
+            .mapNotNull { m -> m.status.addresses.firstOrNull { alive(it, m.status.rpcPort) }?.let { "$it:${m.status.rpcPort}" } }
             .sorted()
-        val self = if (rpc.running && dev.trinity.intelligence.RpcWorker.reachable("127.0.0.1")) listOf("127.0.0.1:${dev.trinity.intelligence.RpcWorker.PORT}") else emptyList()
+        val self = if (rpc.running && alive("127.0.0.1", dev.trinity.intelligence.RpcWorker.PORT)) listOf("127.0.0.1:${dev.trinity.intelligence.RpcWorker.PORT}") else emptyList()
         // one worker alone is just this phone with extra overhead: split only across two or more
         return (self + others).takeIf { it.size >= 2 } ?: emptyList()
     }
