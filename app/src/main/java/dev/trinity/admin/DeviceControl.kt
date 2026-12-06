@@ -18,6 +18,9 @@ class AdminReceiver : DeviceAdminReceiver() {
     override fun onEnabled(context: Context, intent: Intent) {
         TLog.i(TAG, "device admin enabled (owner=${DeviceControl.isOwner(context)})")
         DeviceControl.applyOwnerPolicies(context)
+        // `dpm set-device-owner` activates the admin first and marks it owner a moment later
+        val app = context.applicationContext
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ DeviceControl.applyOwnerPolicies(app) }, 3000)
     }
 
     override fun onDisabled(context: Context, intent: Intent) {
@@ -95,7 +98,12 @@ object DeviceControl {
         }.onFailure { TLog.w(TAG, "stay on: ${it.message}") }
     }
 
-    fun kioskPermitted(ctx: Context) = isOwner(ctx) && runCatching { dpm(ctx).isLockTaskPermitted(ctx.packageName) }.getOrDefault(false)
+    fun kioskPermitted(ctx: Context): Boolean {
+        if (!isOwner(ctx)) return false
+        fun permitted() = runCatching { dpm(ctx).isLockTaskPermitted(ctx.packageName) }.getOrDefault(false)
+        if (!permitted()) applyOwnerPolicies(ctx) // became owner while running
+        return permitted()
+    }
 
     /** After a reboot: open Trinity's screen so Android allows the microphone again (Android 14+). */
     fun openAfterBoot(ctx: Context) {
