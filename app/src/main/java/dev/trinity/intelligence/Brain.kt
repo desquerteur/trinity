@@ -99,7 +99,7 @@ class Brain(
     suspend fun quick(messages: List<ChatMessage>, maxTokens: Int = 60): String? = runCatching {
         if (llama.state.value.ready) {
             active.incrementAndGet()
-            try { ChatClient.stream(llama.baseUrl, llama.state.value.modelId, messages, null, maxTokens, 0f) { }.text } finally { active.decrementAndGet() }
+            try { ChatClient.stream(llama.baseUrl, llama.state.value.modelId, messages, null, maxTokens, 0f, localLlama = true) { }.text } finally { active.decrementAndGet() }
         } else if (cluster.canUseCluster && cluster.otherInferenceOnline()) {
             val sb = StringBuilder()
             val done = cluster.chat(messages, maxTokens, { d -> sb.append(d) }, { _ -> sb.clear() })
@@ -111,22 +111,20 @@ class Brain(
         val c = store.current
         val s = c.system
         val lang = if (s.language == "en") "English" else "German"
-        val now = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", if (s.language == "en") Locale.ENGLISH else Locale.GERMAN).format(Date())
         return s.personality.replace("{name}", s.assistantName) +
             "\nYour name is ${s.assistantName}. Default language: $lang." +
-            "\nCurrent local date and time: $now." +
             "\nThe user is talking to you through the device \"${c.deviceName}\"" + (if (c.room.isNotBlank()) " in the room \"${c.room}\"." else ".") +
             (if (s.mcpServers.any { it.enabled }) "\nYou can use the provided tools (for example smart-home control) when the user asks for something they can do; otherwise answer directly."
             else "\nYou cannot control smart-home devices yet (no tools are connected); say so honestly if asked.")
     }
 
     fun buildMessages(userText: String, live: WebResearch.Findings? = null): List<ChatMessage> {
-        val msgs = mutableListOf(ChatMessage("system", systemPrompt() + (live?.let { "\n\n" + WebResearch.contextMessage(it, store.current.system.language) } ?: "")))
-        if (store.current.system.memoryEnabled) {
-            conversation.recent(12).forEach { msgs += ChatMessage(if (it.role == "assistant") "assistant" else "user", it.text) }
-        }
-        msgs += ChatMessage("user", userText)
-        return msgs
+        val s = store.current.system
+        val now = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", if (s.language == "en") Locale.ENGLISH else Locale.GERMAN).format(Date())
+        return AnswerPrompt.messages(
+            systemPrompt(), if (s.memoryEnabled) conversation.recent(12) else emptyList(),
+            userText, now, live?.let { WebResearch.contextMessage(it, s.language) },
+        )
     }
 
     /** Local inference used both for own requests and for requests the cluster routes to this device. */
@@ -134,7 +132,7 @@ class Brain(
         check(llama.state.value.ready) { "local model not loaded" }
         active.incrementAndGet()
         try {
-            val r = ChatClient.stream(llama.baseUrl, llama.state.value.modelId, messages, null, maxTokens, 0.7f, onDelta)
+            val r = ChatClient.stream(llama.baseUrl, llama.state.value.modelId, messages, null, maxTokens, 0.7f, localLlama = true, onDelta = onDelta)
             if (r.tokensPerSecond > 0) lastTokensPerSecond = r.tokensPerSecond
             return r
         } finally { active.decrementAndGet() }
@@ -193,7 +191,7 @@ class Brain(
             c.inference == "external" && c.externalBaseUrl.isNotBlank() -> {
                 lastSource = "external"
                 if (tools.isNotEmpty()) answerWithTools(c.externalBaseUrl, c.externalModel, SecretBox.openString(c.externalApiKeyEnc), messages, tools, maxTokens, onDelta)
-                else ChatClient.stream(c.externalBaseUrl, c.externalModel, messages, SecretBox.openString(c.externalApiKeyEnc), maxTokens, 0.7f, onDelta).text
+                else ChatClient.stream(c.externalBaseUrl, c.externalModel, messages, SecretBox.openString(c.externalApiKeyEnc), maxTokens, 0.7f, onDelta = onDelta).text
             }
             c.inference != "cluster" && Role.INFERENCE_WORKER in roles && llama.state.value.ready -> {
                 lastSource = "local"

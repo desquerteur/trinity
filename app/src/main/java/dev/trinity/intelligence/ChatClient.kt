@@ -1,5 +1,6 @@
 package dev.trinity.intelligence
 
+import dev.trinity.core.TLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -57,6 +58,7 @@ object ChatClient {
         apiKey: String? = null,
         maxTokens: Int = 256,
         temperature: Float = 0.7f,
+        localLlama: Boolean = false,
         onDelta: suspend (String) -> Unit,
     ): ChatResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
@@ -64,6 +66,8 @@ object ChatClient {
             put("stream", true)
             put("max_tokens", maxTokens)
             put("temperature", temperature.toDouble())
+            // llama.cpp defaults to true; state it explicitly for our own server only.
+            if (localLlama) put("cache_prompt", true)
             put("messages", JSONArray().apply { messages.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) } })
         }
         val c = URL(baseUrl.trimEnd('/') + "/chat/completions").openConnection() as HttpURLConnection
@@ -72,31 +76,39 @@ object ChatClient {
         c.setRequestProperty("Content-Type", "application/json")
         c.setRequestProperty("Accept", "text/event-stream")
         if (!apiKey.isNullOrBlank()) c.setRequestProperty("Authorization", "Bearer $apiKey")
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val code = c.responseCode
-        if (code != 200) {
-            val err = runCatching { c.errorStream.bufferedReader().readText() }.getOrDefault("")
-            c.disconnect()
-            error("LLM HTTP $code ${err.take(200)}")
-        }
         val sb = StringBuilder()
         var tokens = 0
         var tps = 0f
-        val t0 = System.nanoTime()
+        var timings: JSONObject? = null
+        var firstDeltaNs = 0L
+        val startNs = System.nanoTime()
+        var streamStartNs = startNs
         try {
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = c.responseCode
+            if (code != 200) {
+                val err = runCatching { c.errorStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                error("LLM HTTP $code ${err.take(200)}")
+            }
+            streamStartNs = System.nanoTime()
             c.inputStream.bufferedReader().use { r ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val line = r.readLine() ?: break
+                    currentCoroutineContext().ensureActive()
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
                     if (data == "[DONE]") break
                     val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    obj.optJSONObject("timings")?.let { tps = it.optDouble("predicted_per_second", 0.0).toFloat() }
+                    obj.optJSONObject("timings")?.let {
+                        timings = it
+                        tps = it.optDouble("predicted_per_second", 0.0).toFloat()
+                    }
                     val choice = obj.optJSONArray("choices")?.optJSONObject(0) ?: continue
                     // org.json turns a JSON null into the string "null" (llama-server sends content:null in the first chunk)
                     val delta = choice.optJSONObject("delta")?.let { d -> if (d.isNull("content")) "" else d.optString("content", "") } ?: ""
                     if (delta.isNotEmpty()) {
+                        if (firstDeltaNs == 0L && delta.isNotBlank()) firstDeltaNs = System.nanoTime()
                         tokens++
                         sb.append(delta)
                         onDelta(delta)
@@ -106,7 +118,14 @@ object ChatClient {
         } finally {
             c.disconnect()
         }
-        if (tps == 0f && tokens > 0) tps = tokens / ((System.nanoTime() - t0) / 1e9f)
+        if (localLlama) {
+            val first = if (firstDeltaNs == 0L) -1 else (firstDeltaNs - startNs) / 1_000_000
+            val prefill = timings?.optDouble("prompt_ms")
+            val fresh = timings?.optInt("prompt_n", -1)
+            val reused = timings?.optInt("cache_n", -1)
+            TLog.i("LLM", "firstDeltaMs=$first prefillMs=$prefill freshPromptTokens=$fresh cachedPromptTokens=$reused")
+        }
+        if (tps == 0f && tokens > 0) tps = tokens / ((System.nanoTime() - streamStartNs) / 1e9f)
         ChatResult(sb.toString(), tokens, tps)
     }
 }
@@ -117,6 +136,10 @@ object ChatClient {
  * while the model is still writing. A run of 22 words without any punctuation is cut at a space.
  */
 class SentenceSplitter {
+    private companion object {
+        val abbreviations = setOf("dr", "prof", "bzw", "ca", "nr", "inkl", "etc", "mr", "mrs", "ms")
+    }
+
     private val buf = StringBuilder()
     private var emitted = 0
 
@@ -154,11 +177,14 @@ class SentenceSplitter {
             if (ch == '.' || ch == '!' || ch == '?' || ch == ';' || ch == ':') {
                 // need a following space to be sure the sentence ended (not "3.5" or "z.B.")
                 if (i + 1 < s.length && s[i + 1] == ' ') {
-                    // avoid splitting after single letters / short abbreviations and ordinals ("1. ")
-                    val wordStart = s.lastIndexOf(' ', i - 1).let { if (it < 0) 0 else it + 1 }
-                    val word = s.subSequence(wordStart, i)
-                    if (word.length <= 1 || word.all { it.isDigit() } || word.contains('.')) continue
-                    if (i >= 20) return i
+                    if (ch == '.') {
+                        val wordStart = s.lastIndexOf(' ', i - 1).let { if (it < 0) 0 else it + 1 }
+                        val word = s.subSequence(wordStart, i)
+                        // Keep initials, ordinals and common abbreviations in the same piece.
+                        if (word.length <= 1 || word.all { it.isDigit() } || word.contains('.') ||
+                            word.toString().lowercase() in abbreviations) continue
+                    }
+                    return i // short complete sentences start speaking without waiting for more text
                 }
             }
         }

@@ -2,6 +2,7 @@ package dev.trinity.voice
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import dev.trinity.cluster.ClusterNode
 import dev.trinity.core.ConfigStore
@@ -23,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 
 /** States of the face (spec §5); each reflects a real system state. */
 enum class EyeState { SLEEPING, IDLE, AWAKENING, LISTENING, UNDERSTANDING, THINKING, SPEAKING, HAPPY, CONFUSED, ERROR, MUTED, DISCONNECTED, ALERT }
@@ -74,8 +76,20 @@ class VoicePipeline(
     /** True while the name training records takes: the voice loop releases the microphone. */
     @Volatile var paused = false
 
-    /** Time from the recognized question to the first spoken sample of the last answer (ms). */
-    @Volatile var lastFirstWordMs = 0L; private set
+    /** Monotonic offsets for the current/last turn; zero means that stage has not happened. */
+    class AnswerTiming internal constructor(val startedMs: Long = SystemClock.elapsedRealtime()) {
+        internal val text = AtomicLong(0)
+        internal val piece = AtomicLong(0)
+        internal val pcm = AtomicLong(0)
+        val firstTextMs: Long get() = text.get()
+        val firstPieceMs: Long get() = piece.get()
+        val firstPcmMs: Long get() = pcm.get()
+        internal fun mark(stage: AtomicLong) {
+            stage.compareAndSet(0, (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1))
+        }
+    }
+
+    @Volatile var lastAnswerTiming: AnswerTiming? = null; private set
     @Volatile private var debugText: String? = null
 
     /** Feeds [text] into the voice loop as if it had just been recognized (tests without a person). */
@@ -406,30 +420,33 @@ class VoicePipeline(
         return null
     }
 
-    /** Streams the answer into TTS sentence by sentence. Returns false if the turn was aborted. */
+    /** Streams TTS, then reports whether the turn ended, was stopped or was interrupted by a wake. */
     private enum class AnswerEnd { DONE, WAKE_AGAIN, STOP }
 
     private fun answer(mic: AudioInput, userText: String): AnswerEnd {
+        val timing = AnswerTiming()
+        lastAnswerTiming = timing
         set(EyeState.THINKING, userText)
-        val t0 = System.currentTimeMillis()
-        val firstText = java.util.concurrent.atomic.AtomicLong(0L)
         val sentences = Channel<String>(Channel.UNLIMITED)
         val full = StringBuilder()
-        var failed: Throwable? = null
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val splitter = SentenceSplitter()
         val gen: Job = scope.launch(Dispatchers.IO) {
             try {
                 brain.answer(
                     userText,
                     onDelta = { d ->
+                        if (d.isNotBlank()) timing.mark(timing.text)
                         full.append(d)
-                        splitter.push(d).forEach { firstText.compareAndSet(0L, System.currentTimeMillis()); sentences.send(it) }
+                        splitter.push(d).forEach { sentences.send(it) }
                     },
                     onReset = { full.clear(); splitter.reset() },
                 )
-                splitter.flush()?.let { firstText.compareAndSet(0L, System.currentTimeMillis()); sentences.send(it) }
+                splitter.flush()?.let { sentences.send(it) }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
             } catch (t: Throwable) {
-                failed = t
+                failure.set(t)
             } finally {
                 sentences.close()
             }
@@ -443,16 +460,28 @@ class VoicePipeline(
                 for (s in sentences) {
                     if (cancelTurn) break
                     val clean = speakable(s)
-                    if (clean.isNotBlank()) pieces.send(clean)
+                    if (clean.isNotBlank()) {
+                        timing.mark(timing.piece)
+                        pieces.send(clean)
+                    }
                 }
                 pieces.close()
             }
-            val first = runCatching { tts.speakStream(pieces, store.current.system.speechRate) { p -> set(EyeState.SPEAKING, p) } }
-                .onFailure { if (it !is kotlinx.coroutines.CancellationException) TLog.e(TAG, "tts", it) }.getOrDefault(0L)
-            pump.cancel()
-            if (first > 0) {
-                lastFirstWordMs = first - t0
-                TLog.i(TAG, "first word after ${first - t0} ms (first text after ${firstText.get().let { if (it == 0L) -1 else it - t0 }} ms, source ${brain.lastSource})")
+            try {
+                tts.speakStream(
+                    pieces, store.current.system.speechRate,
+                    onPiece = { p -> set(EyeState.SPEAKING, p) },
+                    onFirstPcm = {
+                        timing.mark(timing.pcm)
+                        TLog.i(TAG, "firstPcmMs=${timing.firstPcmMs} firstTextMs=${timing.firstTextMs} firstPieceMs=${timing.firstPieceMs} source=${brain.lastSource}")
+                    },
+                )
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                TLog.e(TAG, "tts", t)
+            } finally {
+                pump.cancel()
             }
         }
         // keep listening for the wake word while thinking/speaking: barge-in
@@ -488,12 +517,16 @@ class VoicePipeline(
             set(EyeState.IDLE, "")
             return AnswerEnd.STOP
         }
+        if (Thread.currentThread().isInterrupted) {
+            tts.stop(); gen.cancel(); speaker.cancel()
+            return AnswerEnd.STOP
+        }
         if (cancelTurn) {
             tts.stop(); gen.cancel(); speaker.cancel()
             cancelTurn = false
             return if (wakeAgain) AnswerEnd.WAKE_AGAIN else AnswerEnd.STOP
         }
-        failed?.let {
+        failure.get()?.let {
             TLog.e(TAG, "answer failed", it)
             set(EyeState.ERROR, it.message ?: "error")
             speakSafe(if (store.current.system.language == "en") "Sorry, I could not get an answer." else "Entschuldige, ich konnte gerade keine Antwort bekommen.")

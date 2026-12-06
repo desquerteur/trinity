@@ -140,11 +140,16 @@ class PiperTts(private val context: Context) {
     /**
      * Speaks the pieces of [texts] as they arrive, on one AudioTrack for the whole answer (0.3.29):
      * a generator thread synthesizes the next piece while a writer thread plays the current one, so
-     * there is no pause between sentences. [onPiece] is called when a piece starts to play. Returns
-     * the time of the first audible sample (0 if nothing played). Native calls stay on plain threads
-     * (see [speak]); cancelling the caller only stops playback.
+     * there is no pause between sentences. [onPiece] is called when a piece starts to queue.
+     * [onFirstPcm] runs after the first successful PCM write to AudioTrack (not a hardware
+     * playback timestamp). Native calls stay on plain threads (see [speak]).
      */
-    suspend fun speakStream(texts: kotlinx.coroutines.channels.ReceiveChannel<String>, speed: Float, onPiece: (String) -> Unit = {}): Long {
+    suspend fun speakStream(
+        texts: kotlinx.coroutines.channels.ReceiveChannel<String>,
+        speed: Float,
+        onPiece: (String) -> Unit = {},
+        onFirstPcm: () -> Unit = {},
+    ) {
         val engine = tts ?: error("voice not loaded")
         stopped = false
         val rate = engine.sampleRate()
@@ -152,7 +157,6 @@ class PiperTts(private val context: Context) {
         val audio = java.util.concurrent.LinkedBlockingQueue<Pair<String, FloatArray>>()
         val eos = "\u0000"
         val done = kotlinx.coroutines.CompletableDeferred<Throwable?>()
-        val firstAudio = java.util.concurrent.atomic.AtomicLong(0L)
         val gen = Thread({
             try {
                 while (!stopped) {
@@ -195,11 +199,12 @@ class PiperTts(private val context: Context) {
                         var sum = 0.0
                         for (k in i until i + n) sum += samples[k] * samples[k]
                         _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
-                        if (t.write(samples, i, n, AudioTrack.WRITE_BLOCKING) < 0) { stopped = true; break }
-                        firstAudio.compareAndSet(0L, System.currentTimeMillis())
-                        i += n
+                        val count = t.write(samples, i, n, AudioTrack.WRITE_BLOCKING)
+                        if (count <= 0) { stopped = true; break }
+                        if (written == 0L && !stopped) onFirstPcm()
+                        written += count
+                        i += count
                     }
-                    written += samples.size
                 }
                 while (!stopped && t.playbackHeadPosition < written) Thread.sleep(20)
             } catch (e: Throwable) { err = e } finally {
@@ -219,7 +224,6 @@ class PiperTts(private val context: Context) {
             stop(); inbox.put(eos)
             throw c
         }
-        return firstAudio.get()
     }
 
     fun release() { tts?.release(); tts = null; ready = false }

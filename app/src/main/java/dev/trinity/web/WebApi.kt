@@ -228,7 +228,7 @@ class WebApi(private val rt: TrinityRuntime) {
         }
 
         // feeds text into the real voice loop as if it had just been recognized: LLM -> streamed TTS
-        // aloud on this phone (tests without a person). GET returns the last time to first word.
+        // aloud on this phone (tests without a person). GET returns the current/last turn's timing.
         post("/api/debug/ask") {
             guarded {
                 val b = JSONObject(call.receiveText())
@@ -239,7 +239,16 @@ class WebApi(private val rt: TrinityRuntime) {
             }
         }
         get("/api/debug/ask") {
-            guarded { ok(JSONObject().put("firstWordMs", rt.voice.lastFirstWordMs).put("lastAnswer", rt.voice.status.value.lastAnswer)) }
+            guarded {
+                val timing = rt.voice.lastAnswerTiming
+                ok(JSONObject()
+                    .put("startedMs", timing?.startedMs ?: 0L)
+                    .put("firstTextMs", timing?.firstTextMs ?: 0L)
+                    .put("firstPieceMs", timing?.firstPieceMs ?: 0L)
+                    // Retain the old debug field name; it measures the first PCM write.
+                    .put("firstWordMs", timing?.firstPcmMs ?: 0L)
+                    .put("lastAnswer", rt.voice.status.value.lastAnswer))
+            }
         }
 
         // name training: takes and room noise as 16 kHz mono WAVs (or recorded on the phone), then train / test

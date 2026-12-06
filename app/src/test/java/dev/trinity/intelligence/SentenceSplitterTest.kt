@@ -13,6 +13,20 @@ class SentenceSplitterTest {
         return out
     }
 
+    @Test fun shortSentencesAreEmittedBeforeTheStreamEnds() {
+        val s = SentenceSplitter()
+        assertEquals(emptyList<String>(), s.push("Ja!"))
+        assertEquals(listOf("Ja!", "Das geht."), s.push(" Das geht. N"))
+        assertEquals("N", s.flush())
+    }
+
+    @Test fun shortSentenceAndTitleKeepFifoOrder() {
+        assertEquals(
+            listOf("Ja.", "Dr. Meyer ist da.", "Soll ich warten?"),
+            feed("Ja. Dr. Meyer ist da. Soll ich warten?"),
+        )
+    }
+
     @Test fun firstClauseSplitsEarlyAtComma() {
         val out = feed("Morgen wird es in Wien kalt, mit Temperaturen um null Grad und leichtem Schneefall am Nachmittag.")
         assertEquals("Morgen wird es in Wien kalt,", out.first())
