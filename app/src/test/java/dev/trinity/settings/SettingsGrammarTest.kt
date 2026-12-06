@@ -66,6 +66,12 @@ class SettingsGrammarTest {
         set("Mach den Bildschirm heller", "brightness", 1.0f) // already at max, clamped
     }
 
+    /** Undo writes back what read() returned (Int for whole-second settings, Float for rates). */
+    @Test fun writesBackEveryReadValue() {
+        reg.forEach { s -> s.put(cfg, s.read(cfg)) }
+        assertEquals(6, reg.first { it.key == "followUpSeconds" }.put(cfg, 6).system.followUpSeconds)
+    }
+
     @Test fun textValues() {
         set("Du heißt ab jetzt Nova", "assistantName", "Nova")
         set("Du stehst jetzt in der Küche", "room", "Küche")

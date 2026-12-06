@@ -108,7 +108,11 @@ class VoiceSettings(private val rt: TrinityRuntime) {
     private suspend fun undoLast(): String {
         val u = synchronized(undo) { undo.removeLastOrNull() }
             ?: return if (de) "Ich habe gerade nichts geändert, das ich rückgängig machen könnte." else "There's nothing I changed that I could undo."
-        write(u.setting, u.old)
+        runCatching { write(u.setting, u.old) }.onFailure {
+            synchronized(undo) { undo.addLast(u) }
+            TLog.e(TAG, "undo ${u.setting.key}", it)
+            return if (de) "Das konnte ich leider nicht rückgängig machen." else "Sorry, I couldn't undo that."
+        }
         val de = this.de
         val name = if (de) u.setting.de else u.setting.en
         return if (de) cap("Rückgängig gemacht: $name ist wieder ${phrase(u.setting, u.old, de)}.") else cap("Undone: $name is ${phrase(u.setting, u.old, de)} again.")
