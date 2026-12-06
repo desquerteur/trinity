@@ -57,6 +57,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             SliderRow("Follow-up window (all devices)", sys.followUpSeconds.toFloat(), 0f..15f, { "${it.toInt()} s" }) { v -> setSys { it.copy(followUpSeconds = v.toInt()) } }
             SwitchRow("Microphone muted", cfg.muted) { v -> set { it.copy(muted = v) } }
         }
+        NameTrainingSection()
         Section("Voice") {
             Choice(ModelCatalog.of(ModelKind.TTS).map { it.id to it.title }, sys.voiceId) { v -> setSys { it.copy(voiceId = v) } }
             SliderRow("Speaking rate (all devices)", sys.speechRate, 0.6f..1.6f, { "%.1fx".format(it) }) { v -> setSys { it.copy(speechRate = v) } }

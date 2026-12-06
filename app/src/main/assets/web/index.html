@@ -144,6 +144,12 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
   <div class="small jOthers"></div>
  </form>
+ <div class="card">
+  <h3>Name training (all devices)</h3>
+  <p class="dim small" id="nmInfo"></p>
+  <div class="row"><button type="button" class="sec" data-act="nmtoggle" id="nmToggle"></button><button type="button" class="sec" data-act="nmrec">Record a take on this phone</button><button type="button" class="sec" data-act="nmroom">Measure room noise</button><button type="button" data-act="nmtrain">Train</button><button type="button" class="danger" data-act="nmforget">Delete training</button></div>
+  <p class="dim small">Guided training with prompts is in the app: Settings › Name training. Here: each "Record" waits for one spoken name on the phone serving this page.</p>
+ </div>
 </section>
 
 <section id="t-models" hidden>
@@ -476,6 +482,10 @@ function renderDevice(d,sy){
  if(canFill(f)){fill(f,ds);f.elements.remoteHosts.value=(ds.remoteHosts||[]).join(', ');extToggle()}
  f.elements.externalApiKey.placeholder=ds.hasExternalKey?'Key stored – leave empty to keep':'Optional';
  $('#dNet').textContent=(n.online?'Online':'Offline')+(n.wifi?' · Wi-Fi'+(n.ssid?' "'+n.ssid+'"':''):' · no Wi-Fi')+' · ID '+(d.deviceId||'?')+' · v'+(d.versionName||'?')+' ('+(d.versionCode??'?')+')';
+ const nm=S.name||{};
+ $('#nmInfo').textContent=nm.trained?('Trained "'+nm.word+'": '+nm.templates+' templates, threshold '+(+nm.threshold).toFixed(2)+(nm.enabled?' · active':' · off')):'Not trained yet.';
+ $('#nmInfo').textContent+=' · Pending takes: '+(nm.pendingTakes||0)+(nm.hasRoom?' + room noise':'')+(nm.busy?' · busy: '+nm.busy:'')+(nm.message?' · '+nm.message:'');
+ $('#nmToggle').textContent=nm.enabled?'Turn off':'Turn on';$('#nmToggle').disabled=!nm.trained;
  const a=S.admin||{},yn=v=>v?'yes':'no';
  setHTML($('#admInfo'),'<dt>Device admin</dt><dd>'+yn(a.admin)+'</dd><dt>Device owner</dt><dd>'+yn(a.owner)+'</dd><dt>Opens after restart</dt><dd>'+yn(a.startsAfterBoot)+'</dd><dt>Kiosk</dt><dd>'+(a.kiosk?'on':'off')+'</dd><dt>Screen stays on</dt><dd>'+yn(a.keepScreenOn)+'</dd>');
  $('#admStay').textContent=a.keepScreenOn?'Let the screen turn off':'Keep the screen on';
@@ -531,6 +541,11 @@ document.addEventListener('click',async e=>{
  if(a==='ucheck')return act(()=>api('/api/update/check',{}),'Checking for updates…');
  if(a==='uinstall')return act(()=>api('/api/update/install',{}),'Download started – confirm the install on the phone');
  if(a==='log')return loadLog();
+ if(a==='nmtoggle')return act(()=>api('/api/name',{enabled:!(S.name||{}).enabled}),'Saved');
+ if(a==='nmrec')return act(()=>api('/api/name/take?record=1',{}),'Take recorded');
+ if(a==='nmroom')return act(()=>api('/api/name/room?record=1',{}),'Room noise measured');
+ if(a==='nmtrain')return act(()=>api('/api/name/train',{}),'Trained – all phones react to the name');
+ if(a==='nmforget'){if(confirm('Delete the name training on all phones?'))act(()=>api('/api/name',{forget:true}),'Deleted');return}
  if(a==='kiosk'){const on=!(S.admin||{}).kiosk;return act(()=>api('/api/device',{kiosk:on}),on?'Kiosk mode on':'Kiosk mode off')}
  if(a==='stayon'){const on=!(S.admin||{}).keepScreenOn;return act(()=>api('/api/device',{keepScreenOn:on}),on?'Screen stays on':'Screen may turn off')}
 });

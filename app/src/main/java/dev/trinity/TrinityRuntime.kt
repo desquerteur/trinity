@@ -97,6 +97,7 @@ class TrinityRuntime(val context: Context) {
     val voice = VoicePipeline(context, store, cluster, brain, stt, androidStt, tts, scope) { store.current.onboarded }
     val updates = UpdateManager(context, scope, { store.current.system.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
     val timers = dev.trinity.timers.TimerManager(context, scope, { store.current.system.language }, { store.current.system.assistantName })
+    val nameTraining = dev.trinity.voice.name.NameTraining(context, store, cluster, tts, voice)
 
     init {
         brain.localCommand = { timers.handle(it) }

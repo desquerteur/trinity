@@ -67,6 +67,26 @@ class VoicePipeline(
     private var detectorKey = ""
     @Volatile var lastInteraction = System.currentTimeMillis(); private set
 
+    // name training: the trained name works like a second wake word
+    private var nameSpotter: dev.trinity.voice.name.NameSpotter? = null
+    private var nameKey = ""
+    private var lastNameLog = 0L
+    /** True while the name training records takes: the voice loop releases the microphone. */
+    @Volatile var paused = false
+
+    private fun updateNameSpotter(c: dev.trinity.core.DeviceConfig) {
+        val s = c.system
+        val key = if (s.nameEnabled && s.nameTemplates.isNotEmpty()) "${s.nameTrainedAt}/${s.nameThreshold}/${s.nameSensitivity}/${s.nameTemplates.size}" else ""
+        if (key == nameKey) return
+        nameSpotter?.close(); nameSpotter = null; nameKey = key
+        if (key.isEmpty()) return
+        nameSpotter = runCatching {
+            val t = s.nameTemplates.mapNotNull { dev.trinity.voice.name.SpeechEmbedder.decode(it) }
+            dev.trinity.voice.name.NameSpotter(context, t, (s.nameThreshold - s.nameSensitivity).coerceIn(0.7f, 0.995f))
+        }.onFailure { TLog.e(TAG, "name spotter", it) }.getOrNull()
+        TLog.i(TAG, "name \"${s.nameWord}\" active (${s.nameTemplates.size} templates, threshold ${"%.3f".format(s.nameThreshold - s.nameSensitivity)})")
+    }
+
     fun start() {
         if (thread?.isAlive == true) return
         thread = Thread({ runLoop() }, "trinity-voice").apply { priority = Thread.MAX_PRIORITY; start() }
@@ -173,7 +193,7 @@ class VoicePipeline(
         try {
             while (!Thread.currentThread().isInterrupted) {
                 val c = store.current
-                if (c.muted || !hasMic() || !enabled()) {
+                if (c.muted || !hasMic() || !enabled() || paused) {
                     mic.stop()
                     _status.value = _status.value.copy(micActive = false, micLevel = 0f)
                     set(if (c.muted || !hasMic()) EyeState.MUTED else EyeState.IDLE)
@@ -187,6 +207,7 @@ class VoicePipeline(
                     detectorKey = key
                     TLog.i(TAG, "wake word ${c.system.wakeWord}")
                 }
+                updateNameSpotter(c)
                 try { mic.start() } catch (t: Throwable) { TLog.e(TAG, "mic", t); set(EyeState.ERROR, "Microphone unavailable"); Thread.sleep(2000); continue }
                 _status.value = _status.value.copy(micActive = true)
                 if (_status.value.state == EyeState.MUTED || _status.value.state == EyeState.ERROR) set(EyeState.IDLE, "")
@@ -200,8 +221,16 @@ class VoicePipeline(
                 else {
                     ep.trackNoise(level)
                     val det = detector!!.detect(frame.duplicate().order(ByteOrder.LITTLE_ENDIAN))
+                    val nameHit = nameSpotter?.let { ns -> runCatching { ns.process(frame) }.getOrNull() }
                     if (det != null) { triggered = true; confidence = det.probability; TLog.i(TAG, "wake word (p=${"%.2f".format(det.probability)})") }
-                    else if (System.currentTimeMillis() - lastPeakLog > 3000) {
+                    else if (nameHit != null) { triggered = true; confidence = nameHit; TLog.i(TAG, "name heard (score ${"%.3f".format(nameHit)})") }
+                    else if (nameSpotter != null && System.currentTimeMillis() - lastNameLog > 3000) {
+                        lastNameLog = System.currentTimeMillis()
+                        val p = nameSpotter!!.takePeak()
+                        val thr = c.system.nameThreshold - c.system.nameSensitivity
+                        if (p >= thr - 0.05f) TLog.i(TAG, "name near-miss ${"%.3f".format(p)} (threshold ${"%.3f".format(thr)})")
+                    }
+                    if (det == null && nameHit == null && System.currentTimeMillis() - lastPeakLog > 3000) {
                         lastPeakLog = System.currentTimeMillis()
                         val (peak, cut) = detector!!.takePeak()
                         if (peak >= cut * 0.5f) TLog.i(TAG, "wake near-miss p=${"%.2f".format(peak)} (cutoff ${"%.2f".format(cut)})")
@@ -242,6 +271,7 @@ class VoicePipeline(
             mic.stop()
             detector?.close(); detector = null
             stopDetector?.close(); stopDetector = null
+            nameSpotter?.close(); nameSpotter = null; nameKey = ""
         }
     }
 

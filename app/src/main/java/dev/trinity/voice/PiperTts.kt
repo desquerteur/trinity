@@ -139,6 +139,33 @@ class PiperTts(private val context: Context) {
 
     fun release() { tts?.release(); tts = null; ready = false }
 
+    /** Generates [text] without playing it: samples at 16 kHz (resampled if the voice uses another rate). Blocking. */
+    fun synthesize16k(text: String): FloatArray? {
+        val engine = tts ?: return null
+        return runCatching {
+            synchronized(speakLock) {
+                val lang = engine.lang().ifEmpty { "en-us" }
+                val ph = piperPhonemizeText(text, lang) ?: error("phonemizer failed")
+                val codepoints = try { Array(ph.numSentences) { i -> ph.getPhonemes(i) } } finally { ph.close() }
+                val c = Collector()
+                engine.generateWithConfigAndCallback("", GenerationConfig(sid = 0, speed = 1f, phonemeCodepoints = codepoints), c)
+                val rate = engine.sampleRate()
+                val s = c.samples()
+                if (rate == 16000) s else FloatArray((s.size.toLong() * 16000 / rate).toInt()) { i ->
+                    val x = i.toDouble() * rate / 16000; val k = x.toInt().coerceAtMost(s.size - 2); val f = (x - k).toFloat()
+                    s[k] * (1 - f) + s[k + 1] * f
+                }
+            }
+        }.onFailure { TLog.w("TTS", "synthesize: ${it.message}") }.getOrNull()
+    }
+
+    /** Collects generated audio; a real class for the same JNI reason as [AudioSink]. Never throws. */
+    private class Collector : (FloatArray) -> Int {
+        private val parts = ArrayList<FloatArray>()
+        override fun invoke(samples: FloatArray): Int = try { parts += samples.copyOf(); 1 } catch (e: Throwable) { 0 }
+        fun samples(): FloatArray { val out = FloatArray(parts.sumOf { it.size }); var o = 0; parts.forEach { it.copyInto(out, o); o += it.size }; return out }
+    }
+
     /**
      * The sherpa-onnx JNI looks up `invoke([F)Ljava/lang/Integer;` on the callback object by name.
      * A Kotlin lambda is desugared by D8 into an `$$ExternalSyntheticLambda` that only has the

@@ -54,6 +54,16 @@ data class SystemConfig(
     val computeAuto: String = "single",
     /** Measured generation speed in tokens/s: "<model>|single" and "<model>|combined<N phones>". */
     val computeBench: Map<String, Float> = emptyMap(),
+    // --- name training (0.3.19): react to the assistant's name, trained with the user's voice ---
+    val nameEnabled: Boolean = false,
+    /** Base64 float32 unit embeddings (96 dims) from the user's takes; shared by all devices. */
+    val nameTemplates: List<String> = emptyList(),
+    /** Calibrated similarity threshold; [nameSensitivity] (-0.05..0.05, + = more sensitive) shifts it. */
+    val nameThreshold: Float = 0f,
+    val nameSensitivity: Float = 0f,
+    /** The trained word (normally the assistant's name) and when it was trained. */
+    val nameWord: String = "",
+    val nameTrainedAt: Long = 0,
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =

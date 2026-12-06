@@ -225,6 +225,51 @@ class WebApi(private val rt: TrinityRuntime) {
             }
         }
 
+        // name training: takes and room noise as 16 kHz mono WAVs (or recorded on the phone), then train / test
+        post("/api/name/take") {
+            guarded {
+                val nt = rt.nameTraining
+                if (call.request.queryParameters["record"] == "1") require(nt.recordTake() != null) { "No speech heard" }
+                else nt.addTake(dev.trinity.voice.name.NameTraining.wavPcm(withContext(Dispatchers.IO) { call.receiveChannel().toInputStream().use { it.readBytes() } }))
+                ok(nameJson())
+            }
+        }
+        post("/api/name/room") {
+            guarded {
+                val nt = rt.nameTraining
+                if (call.request.queryParameters["record"] == "1") nt.recordRoom()
+                else nt.setRoom(dev.trinity.voice.name.NameTraining.wavPcm(withContext(Dispatchers.IO) { call.receiveChannel().toInputStream().use { it.readBytes() } }))
+                ok(nameJson())
+            }
+        }
+        post("/api/name/train") {
+            guarded {
+                val r = rt.nameTraining.train(body().optString("word").trim())
+                ok(nameJson().put("looMin", r.looMin.toDouble()).put("looMean", r.looMean.toDouble()).put("room", r.room.toDouble()).put("rejected", r.rejected))
+            }
+        }
+        post("/api/name/test") {
+            guarded {
+                val pcm = dev.trinity.voice.name.NameTraining.wavPcm(withContext(Dispatchers.IO) { call.receiveChannel().toInputStream().use { it.readBytes() } })
+                val (score, thr) = withContext(Dispatchers.Default) { rt.nameTraining.test(pcm) }
+                ok(JSONObject().put("score", score.toDouble()).put("threshold", thr.toDouble()).put("hit", score >= thr))
+            }
+        }
+        post("/api/name") {
+            guarded {
+                val b = body()
+                if (b.optBoolean("clearTakes")) rt.nameTraining.clear()
+                if (b.optBoolean("forget")) rt.nameTraining.forget()
+                if (b.has("enabled") || b.has("sensitivity")) rt.cluster.updateSystemConfig { s ->
+                    s.copy(
+                        nameEnabled = if (b.has("enabled")) b.getBoolean("enabled") && s.nameTemplates.isNotEmpty() else s.nameEnabled,
+                        nameSensitivity = if (b.has("sensitivity")) b.getDouble("sensitivity").toFloat().coerceIn(-0.05f, 0.05f) else s.nameSensitivity,
+                    )
+                }
+                ok(nameJson())
+            }
+        }
+
         post("/api/update/check") { guarded { rt.updates.check(manual = true); ok(JSONObject()) } }
         post("/api/update/install") { guarded { rt.updates.downloadAndInstall(); ok(JSONObject()) } }
     }
@@ -288,6 +333,15 @@ class WebApi(private val rt: TrinityRuntime) {
         val ip = rt.net.state.value.lanAddresses.firstOrNull() ?: dev.trinity.core.DeviceProbe.primaryIp() ?: "127.0.0.1"
         val suffix = if (rt.cluster.port80) "" else ":$CLUSTER_PORT"
         return "http://$ip$suffix/" to "http://${LOCAL_NAME}$suffix/"
+    }
+
+    private fun nameJson(): JSONObject {
+        val s = rt.store.current.system
+        val st = rt.nameTraining.state.value
+        return JSONObject().put("enabled", s.nameEnabled).put("word", s.nameWord).put("trained", s.nameTemplates.isNotEmpty())
+            .put("templates", s.nameTemplates.size).put("threshold", s.nameThreshold.toDouble()).put("sensitivity", s.nameSensitivity.toDouble())
+            .put("trainedAt", s.nameTrainedAt).put("pendingTakes", st.takes).put("hasRoom", st.hasRoom).put("busy", st.busy).put("message", st.message)
+            .put("prompts", JSONArray().apply { rt.nameTraining.prompts.forEach { put(JSONObject().put("id", it.id).put("text", if (s.language == "en") it.en else it.de)) } })
     }
 
     private fun timersJson(): JSONObject {
@@ -361,6 +415,7 @@ class WebApi(private val rt: TrinityRuntime) {
                 .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", s.updateChannel).put("room", c.room).put("deviceName", c.deviceName))
             .put("update", JSONObject().put("current", rt.updates.versionName).put("phase", upd.phase).put("message", upd.message)
                 .put("offer", upd.offer?.let { JSONObject().put("versionName", it.versionName).put("notes", it.notes) } ?: JSONObject.NULL))
+            .put("name", nameJson())
             .put("admin", dev.trinity.admin.DeviceControl.status(rt.context).put("keepScreenOn", c.keepScreenOn))
             .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", "").put("wifiBand", net.wifiBand))
             .also { o -> timersJson().let { t -> o.put("timers", t.get("timers")).put("ringing", t.get("ringing")) } }

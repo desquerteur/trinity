@@ -12,6 +12,7 @@ It contains or links the following third-party components. Full licence texts ar
 | Ava | `microfeatures/` (vendored module), `voice/wakeword/MicroWakeWord.kt` (adapted), `assets/wakewords/*` | Apache-2.0 | The Ava authors |
 | TensorFlow Lite Micro audio frontend, KISS FFT | `microfeatures/src/main/cpp/` (via Ava) | Apache-2.0 / BSD-3-Clause | The TensorFlow Authors; Mark Borgerding |
 | microWakeWord models (alexa, hey_jarvis, hey_mycroft, okay_nabu, hey_luna, okay_computer, stop) | `app/src/main/assets/wakewords/` (via Ava; authors in each `.json`) | Apache-2.0 | Kevin Ahrendt and the listed model authors |
+| openWakeWord feature models (`melspectrogram.tflite`, `embedding_model.tflite` from release v0.5.1; the embedding model is Google's `speech_embedding` from TF Hub) | `app/src/main/assets/name/` (name training) | Apache-2.0 | David Scripka; Google LLC |
 | LiteRT (TensorFlow Lite) | Maven `com.google.ai.edge.litert:litert` | Apache-2.0 | Google LLC |
 | sherpa-onnx (with onnxruntime) | `app/libs/sherpa-onnx-2.0.3.aar` | Apache-2.0 (onnxruntime: MIT) | Xiaomi Corporation and contributors; Microsoft |
 | piper-phonemize (with espeak-ng) | Maven/JitPack `com.github.csukuangfj.piper-phonemize` | GPL-3.0 | Michael Hansen, Fangjun Kuang; espeak-ng authors |
