@@ -283,3 +283,54 @@ removed. The tablet's Trinity app was still stopped and Home's A51
 still ready in single mode with the original 1.5B fallback.
 
 Raw local results: build/rpc-qa/result.json and build/rpc-qa/recovery.json.
+
+### Android GPU preflight · 6 December 2026
+
+Source audit only, against llama.cpp `0a069810e605f3d5486bfea489164dba46647614`.
+No GPU binary was built or run; no device settings were changed. Earlier
+A51 driver metadata is not a new hardware probe.
+
+- **Vulkan:** `ggml-vulkan.cpp:6221–6234` checks the **loader** API version,
+  requiring 1.2, not the physical-device API at enumeration. The A51's
+  previously reported loader 1.3 clears that check, but its physical Mali-G72
+  driver reports 1.1.213. The pinned shader generator targets Vulkan 1.2 for
+  ordinary shaders and 1.3 for selected cooperative-matrix shaders. Enumeration
+  alone would not prove compatibility. Keep the A51 on CPU rather than treating
+  a version-check change as a working GPU backend.
+- The backend also requires `storageBuffer16BitAccess` and enables
+  `VK_KHR_16bit_storage`; those features must be probed separately. With the
+  unmodified direct `vkGetPhysicalDeviceFeatures2` calls, local NDK r29 arm64
+  loader stubs export that symbol at Android API 28 but not 26/27 (verified with
+  `llvm-readelf --dyn-syms`). A separate lab binary therefore needs at least
+  API 28 linkage; this does not imply physical Vulkan 1.2 support. Do not raise
+  the shipping CPU/app API floor as part of this experiment.
+- **OpenCL:** the pinned device filter accepts Adreno/Qualcomm or Intel, not
+  Mali, even with Adreno-specialized kernels disabled. It requires OpenCL C
+  2.0+ and FP16; C 3.x also needs the checked subgroup extension. A51 OpenCL is
+  not a viable stock-backend candidate. A05s remains unverified until its
+  actual driver is probed. Shell access would not prove app access to vendor
+  OpenCL libraries.
+
+Next isolated experiment, after an eligible phone is reachable and quiet:
+
+1. Record driver/loader and physical API separately, compute queue and required
+   features. For stock Vulkan require physical API 1.2+ before a smoke run.
+2. Use a fresh lab output directory, exact pinned source, one GPU backend,
+   `GGML_RPC=OFF`, static C++ runtime, ARMv8 baseline and existing 16 KiB link
+   alignment. Do not run the shipping script's staging step or overwrite APK
+   libraries. Vulkan additionally needs matching recent Vulkan-Hpp/headers,
+   host shader compiler/C++ compiler and SPIRV-Headers CMake package; NDK's
+   bundled Vulkan headers alone are insufficient. Android loader link stubs
+   are build inputs, never files to deploy.
+3. Keep a separate CPU-only control executable. Run `--list-devices`, then one
+   offloaded layer using the exact listed device, a known-fit GGUF, one slot
+   and conservative context. Bind only `127.0.0.1:28080`, no RPC. Require health,
+   successful text and logs proving GPU allocation/offload before increasing
+   layers. Compare the same deterministic requests, memory and temperature.
+4. Touch only the lab process/files/ADB forward; do not stop or reconfigure Home.
+   `-ngl 0` is not a substitute for a CPU-only fallback executable if GPU backend
+   initialization or linking itself fails.
+
+Pinned primary sources: [Vulkan initialization](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/ggml/src/ggml-vulkan/ggml-vulkan.cpp),
+[shader targets](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp),
+[OpenCL filter](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/ggml/src/ggml-opencl/ggml-opencl.cpp).
