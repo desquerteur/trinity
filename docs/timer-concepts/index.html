@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Trinity / Timer explorations</title>
+  <link rel="stylesheet" href="preview.css">
+  <script defer src="preview.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div><p class="eyebrow">Trinity / v0.3.30 / Design study</p><h1>Timers on Luna</h1></div>
+    <p>Three alternatives, no selection. Fixed fixtures; no connection to Trinity.</p>
+  </header>
+  <form class="controls" id="controls" aria-label="Screenshot fixtures">
+    <label>Concept <select name="concept">
+      <option value="all">Compare all</option><option value="poster">01 · Poster</option>
+      <option value="orbit">02 · Orbit</option><option value="split">03 · Split</option>
+    </select></label>
+    <label>State <select name="state">
+      <option value="multi">Mixed queue</option><option value="running">Countdown only</option>
+      <option value="ring">Timer ringing</option><option value="reminder-ring">Reminder ringing</option>
+      <option value="scheduled">Scheduled only</option><option value="clock">Clock standby</option>
+      <option value="black">Black standby</option><option value="stress">Long time and labels</option>
+      <option value="empty">Empty</option>
+    </select></label>
+    <label>Display <select name="display">
+      <option value="day">Day</option><option value="night">Night</option>
+    </select></label>
+    <label>Orientation <select name="orientation">
+      <option value="portrait">Portrait</option><option value="landscape">Landscape</option>
+    </select></label>
+    <label>Surface <select name="surface">
+      <option value="both">Face + dashboard</option><option value="face">Face</option>
+      <option value="web">Dashboard</option>
+    </select></label>
+    <button id="reset" type="button">Reset fixture</button>
+  </form>
+  <main class="sheet" id="sheet"></main>
+  <p class="sr-only" role="status" id="announcement"></p>
+  <noscript>Enable JavaScript to load the offline fixtures.</noscript>
+</body>
+</html>
