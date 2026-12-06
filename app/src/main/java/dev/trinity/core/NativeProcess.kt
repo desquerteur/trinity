@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.HttpURLConnection
@@ -46,13 +48,14 @@ class NativeProcess(
             .directory(context.filesDir)
             .redirectErrorStream(true)
             .start()
+        lastLines = emptyList()
         process = p
         logJob = scope.launch(Dispatchers.IO) {
             val ring = ArrayDeque<String>()
             runCatching {
                 p.inputStream.bufferedReader().forEachLine { line ->
                     ring.addLast(line); while (ring.size > 40) ring.removeFirst()
-                    lastLines = ring.toList()
+                    if (process === p) lastLines = ring.toList()
                     onLine(line)
                 }
             }
@@ -62,11 +65,16 @@ class NativeProcess(
     }
 
     @Synchronized
-    fun stop() {
+    fun stop(waitForExit: Boolean = false) {
         process?.let {
             TLog.i(tag, "stop")
             it.destroy()
-            runCatching { if (!it.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) it.destroyForcibly() }
+            val unit = java.util.concurrent.TimeUnit.SECONDS
+            if (waitForExit) {
+                if (!it.waitFor(3, unit)) it.destroyForcibly()
+                // Do not discard the handle (or allow another llama-server spawn) while it lives.
+                check(it.waitFor(3, unit)) { "$tag process did not exit" }
+            } else runCatching { if (!it.waitFor(3, unit)) it.destroyForcibly() }
         }
         process = null
         logJob?.cancel()
@@ -78,13 +86,17 @@ class NativeProcess(
         suspend fun waitHealthy(url: String, timeoutMs: Long, alive: () -> Boolean): Boolean {
             val end = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < end && alive()) {
+                currentCoroutineContext().ensureActive()
                 val ok = runCatching {
                     val c = URL(url).openConnection() as HttpURLConnection
-                    c.connectTimeout = 1000; c.readTimeout = 2000
-                    val code = c.responseCode
-                    c.disconnect()
-                    code == 200
+                    try {
+                        c.connectTimeout = 1000; c.readTimeout = 2000
+                        c.responseCode == 200
+                    } finally {
+                        c.disconnect()
+                    }
                 }.getOrDefault(false)
+                currentCoroutineContext().ensureActive()
                 if (ok) return true
                 delay(500)
             }

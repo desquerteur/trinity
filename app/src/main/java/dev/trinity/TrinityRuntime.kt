@@ -13,26 +13,32 @@ import dev.trinity.core.RolePolicy
 import dev.trinity.core.TLog
 import dev.trinity.intelligence.Brain
 import dev.trinity.intelligence.LlamaRuntime
+import dev.trinity.intelligence.GgufInfo
+import dev.trinity.intelligence.ModelStartup
+import dev.trinity.intelligence.RpcWorker
 import dev.trinity.memory.ConversationStore
 import dev.trinity.models.Downloader
 import dev.trinity.models.ModelCatalog
+import dev.trinity.models.ModelSpec
+import dev.trinity.models.ModelKind
 import dev.trinity.update.UpdateManager
 import dev.trinity.voice.PiperTts
 import dev.trinity.voice.VoicePipeline
 import dev.trinity.voice.WhisperStt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Wires the engines together on one device and keeps them in line with the device's effective
@@ -51,7 +57,7 @@ class TrinityRuntime(val context: Context) {
     val conversation = ConversationStore(context)
     val discovery = Discovery(context)
     val llama = LlamaRuntime(context, scope)
-    val rpc = dev.trinity.intelligence.RpcWorker(context, scope)
+    val rpc = RpcWorker(context, scope)
     val stt = WhisperStt(context, scope)
     val androidStt = dev.trinity.voice.AndroidStt(context)
     /** True when the active speech recognizer can take an utterance now. */
@@ -127,10 +133,41 @@ class TrinityRuntime(val context: Context) {
 
     @Volatile private var draining = false
     /** Model loaded on demand (standalone fallback) stays loaded until this time. */
-    @Volatile private var onDemandUntil = 0L
-    private var started = false
-    private val modelMutex = Mutex()
+    private var onDemandUntil = 0L
+    private var onDemandPolicy: ModelPolicy? = null
+    @Volatile private var started = false
     private var supervisor: Job? = null
+
+    private data class Worker(val id: String, val addresses: List<String>, val port: Int)
+    private data class ModelPolicy(
+        val systemId: String,
+        val enabled: Boolean,
+        val wanted: ModelSpec?,
+        val computeMode: String,
+        val mode: String,
+        val worker: Boolean,
+        val combined: Boolean,
+        val follower: Boolean,
+        val term: Long,
+        val peers: List<Worker>,
+    )
+    private data class ModelPlan(val policy: ModelPolicy, val spec: ModelSpec, val split: Boolean)
+    private data class SplitFailure(val plan: ModelPlan, val retryAt: Long, val attempted: Boolean)
+    private var failedSplit: SplitFailure? = null // protected by modelStartup
+    private val modelStartup = ModelStartup<ModelPlan>(
+        CoroutineScope(scope.coroutineContext + Dispatchers.IO),
+        invalidate = llama::invalidate,
+        stop = llama::stop,
+        ready = { plan ->
+            val retryDue = failedSplit?.let { it.plan == plan && now() >= it.retryAt } == true
+            llama.state.value.ready && llama.running && (!retryDue || brain.active.get() > 0)
+        },
+        valid = { plan -> modelPolicy() == plan.policy },
+        onError = { TLog.w("Compute", "model lifecycle", it) },
+        start = ::startModel,
+    )
+
+    private fun now() = android.os.SystemClock.elapsedRealtime()
 
     fun selfInfo(): MemberInfo {
         val c = store.current
@@ -146,11 +183,11 @@ class TrinityRuntime(val context: Context) {
                 ramTotalMb = tot, ramFreeMb = free, storageFreeMb = DeviceProbe.storageFreeMb(context),
                 batteryPercent = p.batteryPercent, charging = p.charging, temperatureC = p.temperatureC,
                 cpuLoad = DeviceProbe.cpuLoad(),
-                llmModel = ls.modelId, llmReady = ls.ready && Role.INFERENCE_WORKER in _roles.value && !draining,
+                llmModel = ls.modelId, llmReady = ls.ready && llama.running && Role.INFERENCE_WORKER in _roles.value && !draining,
                 sttReady = sttReadyNow(), ttsReady = tts.ready,
                 tokensPerSecond = brain.lastTokensPerSecond, activeRequests = brain.active.get(), draining = draining,
                 addresses = DeviceProbe.ipv4Addresses(),
-                rpcPort = if (rpc.running) dev.trinity.intelligence.RpcWorker.PORT else 0,
+                rpcPort = if (rpc.running) RpcWorker.PORT else 0,
                 rpcPeers = ls.rpc,
                 appVersionCode = updates.versionCode, appVersionName = updates.versionName,
                 apkSha256 = updates.ownApkSha256, apkSize = updates.ownApkSize,
@@ -169,9 +206,13 @@ class TrinityRuntime(val context: Context) {
         cluster.apkFile = { updates.ownApk() }
         cluster.start()
         recomputeRoles()
-        supervisor = scope.launch { superviseLoop() }
-        scope.launch { power.state.collect { recomputeRoles() } }
-        scope.launch { store.config.collect { recomputeRoles() } }
+        supervisor = scope.launch {
+            launch(Dispatchers.IO) { superviseLoop("model", ::reconcileModel) }
+            launch { llama.state.collect { cluster.nudge() } }
+            launch { power.state.collect { recomputeRoles() } }
+            launch { store.config.collect { recomputeRoles() } }
+            superviseLoop("runtime", ::reconcile)
+        }
         voice.start()
         updates.start()
         timers.start()
@@ -199,9 +240,15 @@ class TrinityRuntime(val context: Context) {
     }
 
     /** Keeps models and native servers in line with the roles. */
-    private suspend fun superviseLoop() {
-        while (scope.isActive) {
-            runCatching { reconcile() }.onFailure { TLog.w("Runtime", "reconcile", it) }
+    private suspend fun superviseLoop(name: String, reconcile: suspend () -> Unit) {
+        while (currentCoroutineContext().isActive) {
+            try {
+                reconcile()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                TLog.w("Runtime", "reconcile $name", e)
+            }
             delay(3000)
         }
     }
@@ -243,71 +290,9 @@ class TrinityRuntime(val context: Context) {
                 else downloader.ensure(spec)
             }
         }
-        // inference: start the model when this device is an inference worker, drain and stop it when not
         val llmSpec = ModelCatalog.byId(sys.llmModelId)
-        val view = cluster.view.value
-        val mode = if (sys.computeMode == "auto") sys.computeAuto else sys.computeMode
-        val combined = mode == "combined" && view.paired && view.connected &&
-            Role.INFERENCE_WORKER in roles && c.inference != "external" && rpc.available()
-        // Stop the worker only once no llama-server uses it any more (ours or the coordinator's):
-        // pulling it away from a running split model makes that llama-server abort.
-        val workerInUse = llama.state.value.rpc.isNotEmpty() ||
-            view.members.any { it.deviceId != c.deviceId && it.online && it.status.rpcPeers.isNotEmpty() }
-        if (!combined && rpc.running && !workerInUse) rpc.stop()
-        if (combined && llmSpec != null) {
-            // combined compute: every other docked phone lends its RAM/CPU through an RPC worker; only
-            // the coordinator runs llama-server. It keeps its own share of the layers on its CPU, read
-            // from the memory-mapped model file (no local RPC worker: that copied the share into
-            // anonymous memory and got Trinity killed by lmkd on 3.6 GB phones, 0.3.25).
-            draining = false
-            val otherUsesMyWorker = view.members.any { it.deviceId != c.deviceId && it.online && it.status.rpcPeers.isNotEmpty() }
-            if (!view.isCoordinator) rpc.ensureRunning()
-            else if (rpc.running && !otherUsesMyWorker) rpc.stop()
-            if (view.isCoordinator) {
-                if (!ModelCatalog.isInstalled(context, llmSpec)) { downloader.ensure(llmSpec); return }
-                val found = rpcWorkers()
-                val workers = found.map { it.first }
-                val ls = llama.state.value
-                if (!ls.loading && (!ls.ready || ls.modelId != llmSpec.id || ls.rpc != workers)) {
-                    val file = ModelCatalog.localPath(context, llmSpec)
-                    val layers = dev.trinity.intelligence.GgufInfo.blockCount(file)
-                    val localFree = DeviceProbe.memInfoMb(context).second.coerceAtLeast(1)
-                    val remoteFree = found.sumOf { it.second }.coerceAtLeast(1)
-                    // split by free memory, but always keep at least one layer on each side
-                    val remote = if (layers <= 1 || workers.isEmpty()) 0
-                        else Math.round(layers * remoteFree.toDouble() / (remoteFree + localFree)).toInt().coerceIn(1, layers - 1)
-                    TLog.i("Compute", "combined compute: $remote of $layers layers on ${workers.joinToString()} (free ${remoteFree} MB), rest here (free $localFree MB)")
-                    val ok = llama.start(llmSpec.id, file, rpc = workers, remoteLayers = remote)
-                    if (!ok) {
-                        if (workers.isNotEmpty()) combinedFailed = true
-                        TLog.w("Compute", "combined start failed; falling back to this phone alone")
-                        val alone = fittingModel(llmSpec)
-                        if (alone != null) llama.start(alone.id, ModelCatalog.localPath(context, alone))
-                    }
-                    cluster.nudge()
-                }
-            } else if (llama.state.value.ready || llama.state.value.loading) {
-                // free this phone's RAM for its share of the layers; answers come from the coordinator
-                llama.stop(); TLog.i("Compute", "own model unloaded: computing as part of the combined model"); cluster.nudge()
-            }
-        } else if (Role.INFERENCE_WORKER in roles && c.inference != "external" && llmSpec != null) {
-            draining = false
-            if (ModelCatalog.isInstalled(context, llmSpec)) {
-                // a model too big for this phone alone (e.g. the 3B on 3.6 GB while the other phone is
-                // away) runs as the biggest installed model that fits; the system choice stays as it is
-                val alone = fittingModel(llmSpec)
-                val ls = llama.state.value
-                if (alone != null && (!ls.ready || ls.modelId != alone.id || ls.rpc.isNotEmpty())) {
-                    if (!ls.loading) { llama.start(alone.id, ModelCatalog.localPath(context, alone)); cluster.nudge() }
-                }
-            } else downloader.ensure(llmSpec)
-        } else if ((llama.state.value.ready || llama.state.value.loading) && System.currentTimeMillis() > onDemandUntil) {
-            // portable mode: announce draining so the coordinator re-dispatches running requests, then stop
-            if (!draining) { draining = true; cluster.nudge(); delay(1500) }
-            llama.stop(); TLog.i("Portable", "local model unloaded to save battery")
-            cluster.nudge()
-        }
-        if (sys.computeMode == "auto" && view.isCoordinator && llmSpec != null && Role.INFERENCE_WORKER in roles && c.inference != "external") autoCompute(llmSpec)
+        if (sys.computeMode == "auto" && cluster.view.value.isCoordinator && llmSpec != null &&
+            Role.INFERENCE_WORKER in roles && c.inference != "external") autoCompute(llmSpec)
     }
 
     /**
@@ -316,12 +301,17 @@ class TrinityRuntime(val context: Context) {
      * phone goes straight to combined. A new phone set or model gets measured again.
      */
     @Volatile private var autoCombinedSince = 0L
-    @Volatile private var combinedFailed = false
 
     private suspend fun autoCompute(spec: dev.trinity.models.ModelSpec) {
         val sys = store.current.system
         val ls = llama.state.value
-        if (!ls.ready || ls.loading || ls.modelId != spec.id || brain.active.get() > 0) return
+        if (!ls.ready || !llama.running || ls.modelId != spec.id || brain.active.get() > 0) return
+        val policy = modelPolicy()
+        if (!policy.enabled || !policy.worker || policy.wanted != spec || policy.computeMode != "auto") return
+        val combinedFailed = synchronized(modelStartup) {
+            failedSplit?.let { it.plan.policy == policy && it.attempted } == true
+        }
+        fun stillCurrent() = modelPolicy() == policy && llama.state.value === ls
         val me = store.current.deviceId
         val phones = 1 + cluster.view.value.members.count {
             it.deviceId != me && it.online && !it.status.draining && Role.INFERENCE_WORKER in it.roles
@@ -331,13 +321,14 @@ class TrinityRuntime(val context: Context) {
         val (ramTotal, _) = DeviceProbe.memInfoMb(context)
         val tooBig = spec.ramMb > 0 && spec.ramMb > ramTotal * 0.6
         if (sys.computeAuto == "combined") { if (autoCombinedSince == 0L) autoCombinedSince = System.currentTimeMillis() }
-        else { autoCombinedSince = 0L; combinedFailed = false }
+        else autoCombinedSince = 0L
         suspend fun choose(next: String, why: String) {
-            if (sys.computeAuto == next) return
+            if (sys.computeAuto == next || !stillCurrent()) return
             TLog.i("Compute", "auto: $next ($why)")
             cluster.updateSystemConfig { it.copy(computeAuto = next) }
         }
         suspend fun record(key: String, tps: Float) {
+            if (!stillCurrent()) return
             TLog.i("Compute", "auto: measured $key = ${"%.2f".format(tps)} tok/s")
             cluster.updateSystemConfig { it.copy(computeBench = it.computeBench + (key to tps)) }
         }
@@ -366,33 +357,130 @@ class TrinityRuntime(val context: Context) {
         }
     }
 
-    /**
-     * RPC workers for the combined model: this phone's own worker plus every online docked member
-     * whose worker answers, sorted so the list (and with it the running model) stays stable.
-     */
-    private fun rpcWorkers(): List<Pair<String, Long>> {
-        val me = store.current.deviceId
-        // A worker serves one client at a time: while our llama-server is connected it refuses new
-        // connections, so workers already in use count as present without probing them again.
-        val inUse = llama.state.value.rpc.toSet()
-        fun alive(host: String, port: Int) = "$host:$port" in inUse || dev.trinity.intelligence.RpcWorker.reachable(host, port)
-        val others = cluster.view.value.members
-            .filter { it.deviceId != me && it.online && it.status.rpcPort > 0 && !it.status.draining && Role.INFERENCE_WORKER in it.roles }
-            .mapNotNull { m -> m.status.addresses.firstOrNull { alive(it, m.status.rpcPort) }?.let { "$it:${m.status.rpcPort}" to m.status.ramFreeMb.toLong() } }
-            .sortedBy { it.first }
-        // this phone computes its own share on its CPU; the others lend theirs through their workers
-        return others
+    /** Only launch-relevant metadata: heartbeats and fluctuating free RAM must not restart a load. */
+    private fun modelPolicy(): ModelPolicy {
+        val c = store.current
+        val view = cluster.view.value
+        val worker = Role.INFERENCE_WORKER in _roles.value
+        val enabled = started && c.onboarded && c.inference != "external"
+        val mode = if (c.system.computeMode == "auto") c.system.computeAuto else c.system.computeMode
+        val combined = enabled && worker && mode == "combined" && view.paired && view.connected && rpc.available()
+        val peers = if (combined && view.isCoordinator) view.members
+            .filter { it.deviceId != c.deviceId && it.online && !it.status.draining &&
+                Role.INFERENCE_WORKER in it.roles && it.status.rpcPort > 0 && it.status.addresses.isNotEmpty() }
+            .map { Worker(it.deviceId, it.status.addresses.distinct().sorted(), it.status.rpcPort) }
+            .sortedBy { it.id }
+        else emptyList()
+        val wanted = ModelCatalog.byId(c.system.llmModelId)?.takeIf { spec ->
+            spec.kind == ModelKind.LLM && (!spec.custom || c.system.customModels.any {
+                it.id == spec.id && it.url == spec.url && it.sizeBytes == spec.sizeBytes && it.sha256 == spec.sha256
+            })
+        }
+        return ModelPolicy(c.systemId, enabled, wanted, c.system.computeMode, mode,
+            worker, combined, combined && !view.isCoordinator, if (combined) view.term else 0L, peers)
     }
 
-    /** Loads the local model on demand (standalone fallback, e.g. carried out of the house). */
-    suspend fun ensureLocalModel(): Boolean = modelMutex.withLock {
-        if (llama.state.value.ready) { onDemandUntil = System.currentTimeMillis() + 120_000; return true }
-        val wanted = ModelCatalog.byId(store.current.system.llmModelId) ?: return false
-        if (!ModelCatalog.isInstalled(context, wanted)) return false
-        val spec = fittingModel(wanted) ?: return false
-        draining = false
-        onDemandUntil = System.currentTimeMillis() + 120_000
-        return llama.start(spec.id, ModelCatalog.localPath(context, spec))
+    private fun modelPlan(policy: ModelPolicy, onDemand: Boolean): ModelPlan? {
+        val wanted = policy.wanted ?: return null
+        // A connected combined follower lends its RAM to the coordinator. Do not start a
+        // standalone model on top of that lease; a portable/disconnected phone is not a follower.
+        if (!policy.enabled || policy.follower || !ModelCatalog.isInstalled(context, wanted)) return null
+        if (!policy.worker && !onDemand) return null
+        val split = policy.peers.isNotEmpty()
+        val spec = if (split) wanted else fittingModel(wanted) ?: return null
+        return ModelPlan(policy, spec, split)
+    }
+
+    private fun reconcileModel() {
+        synchronized(modelStartup) {
+            val policy = modelPolicy()
+            if (onDemandPolicy != policy) onDemandPolicy = null
+            val demand = onDemandPolicy == policy
+            val plan = modelPlan(policy, demand)
+            val keep = plan != null && (policy.worker ||
+                demand && (now() < onDemandUntil || modelStartup.pending(plan)))
+            if (keep) {
+                draining = false
+                modelStartup.request(plan)
+            } else {
+                val drain = !policy.worker && policy.enabled && llama.state.value.ready && !draining
+                if (drain) draining = true
+                modelStartup.request(null) { if (drain) delay(1500) }
+                if (policy.enabled && policy.worker && !policy.follower) {
+                    policy.wanted?.let { if (!ModelCatalog.isInstalled(context, it)) downloader.ensure(it) }
+                }
+            }
+        }
+        reconcileRpcWorker()
+    }
+
+    @Synchronized
+    private fun reconcileRpcWorker() {
+        if (!started) return
+        val policy = modelPolicy()
+        val me = store.current.deviceId
+        val leased = llama.state.value.rpc.isNotEmpty() ||
+            cluster.view.value.members.any { it.deviceId != me && it.online && it.status.rpcPeers.isNotEmpty() }
+        val wasRunning = rpc.running
+        if (policy.follower && policy.wanted != null) rpc.ensureRunning()
+        else if (wasRunning && !leased) rpc.stop()
+        if (wasRunning != rpc.running) cluster.nudge()
+    }
+
+    private suspend fun startModel(plan: ModelPlan, publish: (() -> Unit) -> Boolean): Boolean {
+        if (!publish { failedSplit = null }) return false
+        suspend fun startLocal(spec: ModelSpec): Boolean {
+            val ok = llama.start(spec.id, ModelCatalog.localPath(context, spec), publish = publish)
+            if (ok) publish {
+                if (onDemandPolicy == plan.policy) onDemandUntil = now() + 120_000L
+                failedSplit = failedSplit?.copy(retryAt = now() + 30_000L)
+            }
+            return ok
+        }
+        if (!plan.split) return startLocal(plan.spec)
+        val members = cluster.view.value.members.associateBy { it.deviceId }
+        // Probe only when starting a new process. Probing a serving one-client worker can get a
+        // false negative; its advertised identity/eligibility remains part of the current plan.
+        val found = plan.policy.peers.mapNotNull { peer ->
+            val host = peer.addresses.firstOrNull {
+                currentCoroutineContext().ensureActive()
+                RpcWorker.reachable(it, peer.port)
+            } ?: return@mapNotNull null
+            "$host:${peer.port}" to (members[peer.id]?.status?.ramFreeMb ?: 0L)
+        }.sortedBy { it.first }
+        val workers = found.map { it.first }
+        if (workers.isNotEmpty()) {
+            val file = ModelCatalog.localPath(context, plan.spec)
+            val layers = GgufInfo.blockCount(file)
+            val localFree = DeviceProbe.memInfoMb(context).second.coerceAtLeast(1)
+            val remoteFree = found.sumOf { it.second }.coerceAtLeast(1)
+            val remote = if (layers <= 1) 0
+                else Math.round(layers * remoteFree.toDouble() / (remoteFree + localFree)).toInt().coerceIn(1, layers - 1)
+            TLog.i("Compute", "combined compute: $remote of $layers layers on ${workers.joinToString()} (free ${remoteFree} MB), rest here (free $localFree MB)")
+            if (llama.start(plan.spec.id, file, rpc = workers, remoteLayers = remote, publish = publish)) return true
+        }
+        // Publish failure/fallback only for this still-current plan, not for cancelled/stale RPC work.
+        if (!publish { failedSplit = SplitFailure(plan, now() + 30_000L, workers.isNotEmpty()) }) return false
+        TLog.w("Compute", "combined start unavailable; falling back to this phone alone")
+        return fittingModel(plan.spec)?.let { startLocal(it) } ?: false
+    }
+
+    /** Joins the current automatic startup, or leases a standalone load when portable. */
+    suspend fun ensureLocalModel(): Boolean {
+        val (plan, result) = synchronized(modelStartup) {
+            val policy = modelPolicy()
+            val plan = modelPlan(policy, onDemand = true) ?: return false
+            if (!policy.worker) {
+                onDemandPolicy = policy
+                onDemandUntil = now() + 120_000L
+            }
+            draining = false
+            plan to modelStartup.request(plan)
+        }
+        if (!result.await()) return false
+        return synchronized(modelStartup) {
+            modelStartup.isCurrent(result) && modelPolicy() == plan.policy && llama.state.value.ready && llama.running
+        }
     }
 
     /**
@@ -400,9 +488,9 @@ class TrinityRuntime(val context: Context) {
      * installed LLM that does (0.3.25: starting the 3B alone on a 3.6 GB phone got Trinity killed by
      * lmkd within seconds). Null when nothing fits.
      */
-    private fun fittingModel(wanted: dev.trinity.models.ModelSpec): dev.trinity.models.ModelSpec? {
+    private fun fittingModel(wanted: ModelSpec): ModelSpec? {
         val (ramTotal, _) = DeviceProbe.memInfoMb(context)
-        fun fits(s: dev.trinity.models.ModelSpec) = s.ramMb <= 0 || s.ramMb <= ramTotal * 0.6
+        fun fits(s: ModelSpec) = s.ramMb <= 0 || s.ramMb <= ramTotal * 0.6
         if (fits(wanted)) return wanted
         val alt = ModelCatalog.all
             .filter { it.kind == wanted.kind && it.id != wanted.id && fits(it) && ModelCatalog.isInstalled(context, it) }
@@ -414,13 +502,21 @@ class TrinityRuntime(val context: Context) {
     }
     @Volatile private var lastFitWarn = ""
 
+    @Synchronized
     fun stop() {
+        started = false
+        supervisor?.cancel()
+        supervisor = null
+        synchronized(modelStartup) {
+            onDemandPolicy = null
+            onDemandUntil = 0
+            draining = false
+            modelStartup.request(null)
+        }
         voice.stop()
         cluster.stop()
         power.stop()
         stt.stop()
-        scope.launch { llama.stop() }
         rpc.stop()
-        started = false
     }
 }
