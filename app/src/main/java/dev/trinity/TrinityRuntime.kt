@@ -214,7 +214,11 @@ class TrinityRuntime(val context: Context) {
         val mode = if (sys.computeMode == "auto") sys.computeAuto else sys.computeMode
         val combined = mode == "combined" && view.paired && view.connected &&
             Role.INFERENCE_WORKER in roles && c.inference != "external" && rpc.available()
-        if (!combined && rpc.running) rpc.stop()
+        // Stop the worker only once no llama-server uses it any more (ours or the coordinator's):
+        // pulling it away from a running split model makes that llama-server abort.
+        val workerInUse = llama.state.value.rpc.isNotEmpty() ||
+            view.members.any { it.deviceId != c.deviceId && it.online && it.status.rpcPeers.isNotEmpty() }
+        if (!combined && rpc.running && !workerInUse) rpc.stop()
         if (combined && llmSpec != null) {
             // combined compute: every docked phone lends its RAM/CPU through an RPC worker; only the
             // coordinator runs llama-server and splits the one model across all workers (itself included)
