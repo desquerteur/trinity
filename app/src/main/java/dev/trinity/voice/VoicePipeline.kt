@@ -242,7 +242,8 @@ class VoicePipeline(
                 }
                 var triggered = false
                 var confidence = 1f
-                if (pushToTalk) { pushToTalk = false; triggered = true }
+                val manual = pushToTalk
+                if (manual) { pushToTalk = false; triggered = true }
                 else {
                     ep.trackNoise(level)
                     val det = detector!!.detect(frame.duplicate().order(ByteOrder.LITTLE_ENDIAN))
@@ -276,9 +277,9 @@ class VoicePipeline(
                 lastInteraction = System.currentTimeMillis()
                 set(EyeState.AWAKENING, "")
                 val snr = ep.snrDb(level)
-                val win = runBlocking { cluster.arbitrate(confidence, level, snr, inSession = false) }
+                val win = manual || runBlocking { cluster.arbitrate(confidence, level, snr, inSession = false) }
                 if (!win) {
-                    TLog.i(TAG, "another device answers")
+                    TLog.i(TAG, "wake not granted on this device")
                     detector!!.reset()
                     set(EyeState.IDLE, "")
                     continue
@@ -309,12 +310,17 @@ class VoicePipeline(
     private fun conversationTurns(mic: AudioInput, ep: Endpointer) {
         var followUp = false
         while (!Thread.currentThread().isInterrupted) {
+            val c = store.current
+            if (followUp && c.system.followUpSeconds <= 0) return
             cancelTurn = false
             // this phone owns the voice while the conversation lasts: other phones that hear "Luna"
             // meanwhile lose the arbitration (0.3.30)
             runCatching { runBlocking { cluster.voiceSession(true) } }
-            val c = store.current
-            set(EyeState.LISTENING, "")
+            val prompt = if (followUp) {
+                if (c.system.language == "en") "Listening for a follow-up" else "Ich höre auf eine Nachfrage"
+            } else ""
+            TLog.i(TAG, "command capture: " + if (followUp) "follow-up" else "wake or tap")
+            set(EyeState.LISTENING, prompt)
             playCue()
             val timeout = if (followUp) c.system.followUpSeconds * 1000 else 7000
             var text: String? = null
@@ -330,7 +336,7 @@ class VoicePipeline(
                         TLog.w(TAG, "system recognizer failed (${r.error}), falling back to whisper")
                         useWhisper = true
                         used = "whisper (fallback: system recognizer error ${r.error})"
-                        set(EyeState.LISTENING, "")
+                        set(EyeState.LISTENING, prompt)
                     }
                 }
                 if (cancelTurn) return
@@ -353,8 +359,11 @@ class VoicePipeline(
             val ms = System.currentTimeMillis() - t0
             TLog.i(TAG, "heard ${text.length} chars via $used in $ms ms")
             _status.value = _status.value.copy(lastHeard = text, caption = text, sttUsed = used, sttMs = ms)
-            if (!answer(mic, text)) return
-            followUp = true
+            when (answer(mic, text)) {
+                AnswerEnd.DONE -> followUp = true
+                AnswerEnd.WAKE_AGAIN -> followUp = false
+                AnswerEnd.STOP -> return
+            }
         }
     }
 
@@ -398,7 +407,9 @@ class VoicePipeline(
     }
 
     /** Streams the answer into TTS sentence by sentence. Returns false if the turn was aborted. */
-    private fun answer(mic: AudioInput, userText: String): Boolean {
+    private enum class AnswerEnd { DONE, WAKE_AGAIN, STOP }
+
+    private fun answer(mic: AudioInput, userText: String): AnswerEnd {
         set(EyeState.THINKING, userText)
         val t0 = System.currentTimeMillis()
         val firstText = java.util.concurrent.atomic.AtomicLong(0L)
@@ -451,6 +462,7 @@ class VoicePipeline(
         // answer (14:35, A05s) – off until it is tuned with real recordings; "Hey Luna" or a tap interrupt
         val stopDet: MicroWakeWordDetector? = null
         var stopWord = false
+        var wakeAgain = false
         var lastPing = System.currentTimeMillis()
         while ((gen.isActive || speaker.isActive) && !Thread.currentThread().isInterrupted) {
             val f = mic.read()
@@ -459,6 +471,7 @@ class VoicePipeline(
             if (System.currentTimeMillis() - lastPing > 10_000) { lastPing = System.currentTimeMillis(); scope.launch { runCatching { cluster.voiceSession(true) } } }
             if (det.detect(f.duplicate().order(ByteOrder.LITTLE_ENDIAN)) != null) {
                 TLog.i(TAG, "barge-in")
+                wakeAgain = true
                 cancelTurn = true
                 break
             }
@@ -473,23 +486,23 @@ class VoicePipeline(
             tts.stop(); gen.cancel(); speaker.cancel()
             cancelTurn = false
             set(EyeState.IDLE, "")
-            return false
+            return AnswerEnd.STOP
         }
         if (cancelTurn) {
             tts.stop(); gen.cancel(); speaker.cancel()
             cancelTurn = false
-            return true // listen again immediately (barge-in)
+            return if (wakeAgain) AnswerEnd.WAKE_AGAIN else AnswerEnd.STOP
         }
         failed?.let {
             TLog.e(TAG, "answer failed", it)
             set(EyeState.ERROR, it.message ?: "error")
             speakSafe(if (store.current.system.language == "en") "Sorry, I could not get an answer." else "Entschuldige, ich konnte gerade keine Antwort bekommen.")
-            return false
+            return AnswerEnd.STOP
         }
         _status.value = _status.value.copy(lastAnswer = full.toString())
         set(EyeState.HAPPY)
         Thread.sleep(250)
-        return true
+        return AnswerEnd.DONE
     }
 
     private fun notReadyText() = if (store.current.system.language == "en") "I am still loading my speech models." else "Ich lade noch meine Sprachmodelle."

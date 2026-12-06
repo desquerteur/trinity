@@ -481,18 +481,19 @@ class ClusterNode(
     }
 
     // ---- arbitration ----
-    private class WakeGroup(val firstAt: Long, val events: MutableList<Msg.WakeEvent>, var decided: Msg.WakeEvent? = null, var decidedAt: Long = 0)
-    @Volatile private var wakeGroup: WakeGroup? = null
+    private class WakeGroup(val events: MutableList<Msg.WakeEvent>, var decidedAt: Long? = null)
+    private val wakeLock = Any()
+    private var wakeGroup: WakeGroup? = null
+    private var sessionOwner: String? = null
+    private var sessionSeen = 0L
 
-    // 0.3.30: the device in a conversation owns the voice until it ends (or 30 s without a sign of
-    // life). Wakes from other devices lose meanwhile – follow-ups and barge-in skip arbitration, so
-    // without this a second phone that heard "Luna" in the follow-up answered as well.
-    @Volatile private var sessionOwner: String? = null
-    @Volatile private var sessionSeen = 0L
-
-    private fun onSession(deviceId: String, active: Boolean) {
-        if (active) { sessionOwner = deviceId; sessionSeen = now() }
-        else if (sessionOwner == deviceId) sessionOwner = null
+    private fun onSession(deviceId: String, active: Boolean) = synchronized(wakeLock) {
+        if (active && (sessionOwner == null || sessionOwner == deviceId || now() - sessionSeen >= 30_000)) {
+            sessionOwner = deviceId
+            sessionSeen = now()
+        } else if (!active && sessionOwner == deviceId) {
+            sessionOwner = null
+        }
     }
 
     /** Tells the coordinator that this device is in a conversation (true) or finished (false). */
@@ -521,31 +522,45 @@ class ClusterNode(
     @Volatile var onConnected: (suspend () -> Unit)? = null
 
     private suspend fun onWake(e: Msg.WakeEvent) {
-        val window = store.current.system.arbitrationWindowMs.toLong()
-        val t = now()
-        val g = wakeGroup
-        val owner = sessionOwner
-        if (owner != null && owner != e.deviceId && t - sessionSeen < 30_000 && members[owner]?.online == true) {
-            TLog.i(TAG, "arbitration: ${members[e.deviceId]?.name ?: e.deviceId} loses, ${members[owner]?.name ?: owner} is in a conversation")
-            sendWakeResult(e.deviceId, Msg.WakeResult(e.eventId, owner, "busy"))
-            return
-        }
-        when {
-            g != null && g.decided == null && t - g.firstAt <= window + 300 -> synchronized(g) { g.events += e }
-            // the name spotter fires up to ~2 s after the wake word model on another phone
-            g != null && g.decided != null && t - g.decidedAt < 3000 -> sendWakeResult(e.deviceId, Msg.WakeResult(e.eventId, g.decided!!.deviceId, "late"))
-            else -> {
-                val ng = WakeGroup(t, mutableListOf(e))
-                wakeGroup = ng
-                scope.launch {
-                    delay(window)
-                    val winner = synchronized(ng) { Arbitration.pick(ng.events) } ?: return@launch
-                    ng.decided = winner; ng.decidedAt = now()
-                    onSession(winner.deviceId, true)
-                    val session = UUID.randomUUID().toString().take(8)
-                    TLog.i(TAG, "arbitration: ${ng.events.size} device(s) heard the wake word, winner ${members[winner.deviceId]?.name ?: winner.deviceId}")
-                    for (ev in synchronized(ng) { ng.events.toList() }) sendWakeResult(ev.deviceId, Msg.WakeResult(ev.eventId, winner.deviceId, session))
+        val window = store.current.system.arbitrationWindowMs.toLong().coerceIn(150, 250)
+        var rejection: String? = null
+        val group = synchronized(wakeLock) {
+            val t = now()
+            val owner = sessionOwner
+            val previous = wakeGroup
+            val decidedAt = previous?.decidedAt
+            when {
+                owner != null && owner != e.deviceId && t - sessionSeen < 30_000 && members[owner]?.online == true -> {
+                    rejection = "busy"
+                    null
                 }
+                previous != null && decidedAt == null -> {
+                    previous.events.add(e)
+                    null
+                }
+                decidedAt != null && t - decidedAt < 3000 -> {
+                    rejection = "late"
+                    null
+                }
+                else -> WakeGroup(mutableListOf(e)).also { wakeGroup = it }
+            }
+        }
+        rejection?.let { sendWakeResult(e.deviceId, Msg.WakeResult(e.eventId, "", it)) }
+        if (group == null) return
+        scope.launch {
+            delay(window)
+            val (events, winner) = synchronized(wakeLock) {
+                val events = group.events.toList()
+                val winner = Arbitration.pick(events) ?: return@launch
+                group.decidedAt = now()
+                sessionOwner = winner.deviceId
+                sessionSeen = now()
+                events to winner
+            }
+            val session = UUID.randomUUID().toString().take(8)
+            TLog.i(TAG, "arbitration: ${events.size} device(s) heard the wake word, winner ${members[winner.deviceId]?.name ?: winner.deviceId}")
+            for (event in events) {
+                sendWakeResult(event.deviceId, Msg.WakeResult(event.eventId, if (event.eventId == winner.eventId) winner.deviceId else "", session))
             }
         }
     }
@@ -920,16 +935,25 @@ class ClusterNode(
     /** True if this device should answer the wake word it just heard (coordinated arbitration). */
     suspend fun arbitrate(confidence: Float, levelDb: Float, snrDb: Float, inSession: Boolean): Boolean {
         val c = store.current
-        val voiceMembers = members.values.count { it.online && Role.VOICE_SATELLITE in it.roles && it.deviceId != c.deviceId }
-        if (!paired || voiceMembers == 0) return true
-        if (!isCoordinator && upstream == null) return true // coordinator unreachable: answer locally
+        if (!paired) return true
+        val leader = isCoordinator
+        val link = upstream
+        if ((!leader && link == null) || (leader && peers.isEmpty())) {
+            // With no score exchange, docked devices use the same remembered roster, not their
+            // different views of who is online. Portable use deliberately remains available.
+            val portable = c.portableMode && !selfInfo().status.charging
+            return Arbitration.allowIsolated(c.deviceId, c.knownMembers.map { it.deviceId }, portable)
+        }
         val ev = Msg.WakeEvent(UUID.randomUUID().toString(), c.deviceId, confidence, levelDb, snrDb, now(), inSession, c.priority)
         val d = CompletableDeferred<Boolean>()
         pendingWakes[ev.eventId] = d
-        if (isCoordinator) onWake(ev) else upstream?.send(ev)
-        val r = withTimeoutOrNull(c.system.arbitrationWindowMs + 1200L) { d.await() }
-        pendingWakes.remove(ev.eventId)
-        return r ?: true
+        try {
+            if (leader) onWake(ev) else if (link?.send(ev) != true) return false
+            // The coordinator might have granted another device the turn; never self-elect on timeout.
+            return withTimeoutOrNull(1500L) { d.await() } ?: false
+        } finally {
+            pendingWakes.remove(ev.eventId)
+        }
     }
 
     /** Whether some other online member can serve inference right now. */

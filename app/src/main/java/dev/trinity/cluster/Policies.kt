@@ -9,6 +9,11 @@ import dev.trinity.core.Role
  * only one weak term because it is not a reliable distance measure.
  */
 object Arbitration {
+    /** Predictable fallback for disconnected docked peers with the same remembered membership. */
+    fun allowIsolated(me: String, known: List<String>, portable: Boolean): Boolean =
+        portable || (known + me).minOrNull() == me
+
+
     fun score(e: Msg.WakeEvent, firstDetectedAt: Long): Double {
         val conf = e.confidence.coerceIn(0f, 1f) * 4.0 // 0..4
         val snr = (e.snrDb.coerceIn(0f, 40f) / 40f) * 3.0 // 0..3
