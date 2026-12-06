@@ -45,13 +45,17 @@ class SpeechEmbedder(context: Context) : AutoCloseable {
     }
 
     /** Streaming state: raw tail and the last 76 mel frames. */
-    inner class Stream {
+    inner class Stream(private val gated: Boolean = false) {
         private val raw = FloatArray(MEL_IN)
         private var fill = 0 // new samples since the last embedding
         private val melBuf = Array(MEL_WIN) { FloatArray(MEL_BINS) { 1f } }
         var lastRmsDb = -96f; private set
+        // gating (live use): the embedding model only runs while something louder than the room was heard
+        // in the last 800 ms – in a quiet room the spotter then costs almost nothing
+        private var floorDb = -60f
+        private var sinceLoud = 99
 
-        /** Feeds 16-bit samples; calls [onEmbedding] (unit vector) for every completed 80 ms chunk. */
+        /** Feeds 16-bit samples; calls [onEmbedding] (unit vector) for every completed 80 ms chunk (gated: only near sound). */
         fun push(samples: ShortArray, from: Int = 0, to: Int = samples.size, onEmbedding: (FloatArray) -> Unit) {
             var i = from
             while (i < to) {
@@ -60,15 +64,19 @@ class SpeechEmbedder(context: Context) : AutoCloseable {
                 System.arraycopy(raw, n, raw, 0, MEL_IN - n)
                 for (k in 0 until n) raw[MEL_IN - n + k] = samples[i + k].toFloat()
                 fill += n; i += n
-                if (fill == CHUNK) { fill = 0; onEmbedding(step()) }
+                if (fill == CHUNK) { fill = 0; step()?.let(onEmbedding) }
             }
         }
 
-        private fun step(): FloatArray {
+        private fun step(): FloatArray? {
             var sum = 0.0
             for (k in MEL_IN - CHUNK until MEL_IN) sum += raw[k] * raw[k]
             val rms = sqrt(sum / CHUNK) / 32768.0
             lastRmsDb = if (rms <= 1e-5) -96f else (20 * log10(rms)).toFloat()
+            if (lastRmsDb > floorDb + 8f) sinceLoud = 0 else sinceLoud++
+            floorDb = floorDb * 0.97f + lastRmsDb.coerceAtMost(floorDb + 4f) * 0.03f
+            // quiet for > 800 ms: skip both models (the mel frames kept from before are room noise too)
+            if (gated && sinceLoud > 10) return null
             melIn.clear(); raw.forEach { melIn.putFloat(it) }; melIn.rewind()
             melOut.clear(); mel.run(melIn, melOut); melOut.rewind()
             // append melFrames new frames (x/10 + 2 like openWakeWord), keep the last 76
@@ -118,7 +126,7 @@ class SpeechEmbedder(context: Context) : AutoCloseable {
 /** Live matcher for the voice loop: 20 ms frames in, a detection out. */
 class NameSpotter(context: Context, private val templates: List<FloatArray>, private val threshold: Float) : AutoCloseable {
     private val embedder = SpeechEmbedder(context)
-    private val stream = embedder.Stream()
+    private val stream = embedder.Stream(gated = true)
     private var lastHit = 0L
     @Volatile var peak = 0f; private set
     private val buf = ShortArray(320)
