@@ -251,7 +251,8 @@ class WebApi(private val rt: TrinityRuntime) {
         post("/api/name/test") {
             guarded {
                 val pcm = dev.trinity.voice.name.NameTraining.wavPcm(withContext(Dispatchers.IO) { call.receiveChannel().toInputStream().use { it.readBytes() } })
-                val (score, thr) = withContext(Dispatchers.Default) { rt.nameTraining.test(pcm) }
+                val live = call.request.queryParameters["live"] == "1"
+                val (score, thr) = withContext(Dispatchers.Default) { rt.nameTraining.test(pcm, live) }
                 ok(JSONObject().put("score", score.toDouble()).put("threshold", thr.toDouble()).put("hit", score >= thr))
             }
         }

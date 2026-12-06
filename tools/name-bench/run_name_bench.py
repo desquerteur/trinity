@@ -24,7 +24,7 @@ def main(set_dir, base, voice="Hedda"):
     for it in items:
         if it["kind"] == "take" and it["voice"] == voice:
             continue
-        j = post(base, "/api/name/test", data=rd(it["file"]))
+        j = post(base, "/api/name/test" + ("?live=1" if os.environ.get("LIVE") else ""), data=rd(it["file"]))
         key = f"{it['kind']}-{it['voice']}"
         stats.setdefault(key, []).append(j["hit"])
         print(f"{it['kind']:4} {it['voice']:5} {it['variant']:13} {j['score']:.3f} {'HIT' if j['hit'] else '   '} {it['text']}")

@@ -141,8 +141,9 @@ class NameSpotter(context: Context, private val templates: List<FloatArray>, pri
             val s = score(e)
             if (s > peak) peak = s
             val now = System.currentTimeMillis()
-            // quiet chunks are not speech; one detection per 2 s
-            if (s >= threshold && stream.lastRmsDb > -62f && now - lastHit > 2000) { lastHit = now; hit = s }
+            // the gated stream only yields embeddings within 800 ms of sound; the best match comes ~160 ms
+            // after the name, when the audio is already quiet again – so no level check here. One detection per 2 s.
+            if (s >= threshold && now - lastHit > 2000) { lastHit = now; hit = s }
         }
         return hit
     }

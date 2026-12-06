@@ -116,11 +116,21 @@ class NameTraining(
     }
 
     /** Scores a clip against the stored model: (best score, effective threshold). */
-    fun test(pcm: ShortArray): Pair<Float, Float> {
+    fun test(pcm: ShortArray, live: Boolean = false): Pair<Float, Float> {
         val s = store.current.system
         val templates = s.nameTemplates.mapNotNull { SpeechEmbedder.decode(it) }
         require(templates.isNotEmpty()) { "No name trained yet" }
-        val score = SpeechEmbedder(context).use { NameTrainer.bestScore(it, pcm, templates) }
+        val score = SpeechEmbedder(context).use { emb ->
+            if (!live) NameTrainer.bestScore(emb, pcm, templates)
+            else {
+                // exactly the live path: gated stream after 2 s of silence, as in the voice loop
+                val st = emb.Stream(gated = true)
+                var best = 0f
+                val feed = NameTrainer.concat(ShortArray(32000), pcm)
+                st.push(feed) { e -> best = maxOf(best, templates.maxOf { SpeechEmbedder.dot(e, it) }) }
+                best
+            }
+        }
         return score to (s.nameThreshold - s.nameSensitivity)
     }
 
