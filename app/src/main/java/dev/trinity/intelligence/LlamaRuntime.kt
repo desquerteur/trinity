@@ -36,6 +36,7 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
         val modelId: String = "", val ready: Boolean = false, val loading: Boolean = false, val error: String? = null,
         /** RPC workers ("host:port") the model is split across; empty = this phone alone. */
         val rpc: List<String> = emptyList(),
+        val cacheProfile: String = "default",
     )
 
     val baseUrl = "http://127.0.0.1:$PORT/v1"
@@ -58,9 +59,11 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
         model: File,
         rpc: List<String> = emptyList(),
         remoteLayers: Int = 0,
+        cacheProfile: KvCacheProfile = KvCacheProfile.DEFAULT,
         publish: (() -> Unit) -> Boolean,
     ): Boolean = mutex.withLock {
-        if (!publish { _state.value = State(modelId, loading = true, rpc = rpc) }) return false
+        val profile = if (rpc.isEmpty()) cacheProfile else KvCacheProfile.DEFAULT
+        if (!publish { _state.value = State(modelId, loading = true, rpc = rpc, cacheProfile = profile.id) }) return false
         var accepted = false
         var error: String? = null
         try {
@@ -71,13 +74,17 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
                 "--alias", modelId, "--no-webui", "--jinja",
             )
             if (rpc.isNotEmpty()) args += listOf("--rpc", rpc.joinToString(","), "-ngl", (if (remoteLayers > 0) remoteLayers else 99).toString())
-            if (DeviceProbe.cpuVariant != "v8" && rpc.isEmpty()) args += listOf("-fa", "on")
+            args += profile.args(DeviceProbe.cpuVariant, split = rpc.isNotEmpty())
             currentCoroutineContext().ensureActive()
-            proc.start(args)
+            proc.start(args) { line ->
+                KV_BUFFER.find(line)?.groupValues?.getOrNull(1)?.let { mb ->
+                    TLog.i(TAG, "KV buffer: $mb MiB (profile ${profile.id})")
+                }
+            }
             // Split models first stream their layers to the other phones over Wi-Fi.
             val ok = NativeProcess.waitHealthy("http://127.0.0.1:$PORT/health", if (rpc.isEmpty()) 180_000 else 600_000) { proc.running }
             currentCoroutineContext().ensureActive()
-            if (ok && proc.running) accepted = publish { _state.value = State(modelId, ready = true, rpc = rpc) }
+            if (ok && proc.running) accepted = publish { _state.value = State(modelId, ready = true, rpc = rpc, cacheProfile = profile.id) }
             else error = proc.lastLines.takeLast(2).joinToString(" | ").ifEmpty { "llama-server did not start" }
             TLog.i(TAG, "llama-server ready=$accepted model=$modelId threads=$threads" + if (rpc.isEmpty()) "" else " split across ${rpc.joinToString()} ($remoteLayers layers remote, rest local)")
         } catch (e: CancellationException) {
@@ -124,6 +131,7 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
 
     companion object {
         const val PORT = 18080
+        private val KV_BUFFER = Regex("""KV buffer size\s*=\s*(\d+(?:\.\d+)?) MiB""")
         private const val TAG = "LLM"
     }
 }

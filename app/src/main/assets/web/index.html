@@ -168,6 +168,14 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <label>Voice (TTS, matching the system language)</label><select name="voiceId"></select>
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
  </form>
+ <form class="card" data-f="kv">
+  <h3>Local model memory</h3>
+  <p class="dim small">Only for this phone in single-phone compute mode. Changing the cache reloads the model. If the selected mode cannot start, Trinity retries with Default.</p>
+  <label for="kvProfile">KV cache</label>
+  <select name="kvCacheProfile" id="kvProfile"><option value="default">Default</option><option value="q8-flash">Q8 + Flash Attention (less cache memory)</option><option value="f16-flash">F16 + Flash Attention (comparison)</option></select>
+  <p class="dim small" id="kvState"></p>
+  <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
+ </form>
  <div class="card">
   <h3>Models on this device</h3>
   <div class="tw" id="mTable"></div>
@@ -445,6 +453,12 @@ function renderModels(sy){
   f.elements.computeMode.value=sy.computeMode||'auto';
   setOpts(f.elements.voiceId,modelOpts('TTS',ttsFilt(sy)),sy.voiceId);
  }
+ const kv=F('kv'), ls=S.localModel||{}, ds=S.deviceSettings||{};
+ if(canFill(kv)){kv.elements.kvCacheProfile.value=ds.kvCacheProfile||'default'}
+ const names={'default':'Default','q8-flash':'Q8 + Flash Attention','f16-flash':'F16 + Flash Attention'};
+ $('#kvState').textContent=sy.computeMode!=='single'?'Inactive: uses the default cache outside single-phone compute mode.':
+   ls.loading?'Reloading the model…':ls.ready?'Active: '+(names[ls.cacheProfile]||'Default')+
+     (ls.cacheProfile!==ds.kvCacheProfile&&ds.kvCacheProfile?' (fallback)':''):'No model running on this phone.';
  const dl={};(S.downloads||[]).forEach(x=>dl[x.id]=x);
  const active=p=>/^(downloading|verifying|extracting|waiting)$/.test(p);
  const ord={LLM:0,STT:1,TTS:2};
@@ -508,6 +522,7 @@ const saves={
  vsys:f=>api('/api/system',collect(f)),
  look:f=>api('/api/system',collect(f)),
  msys:f=>api('/api/system',collect(f)),
+ kv:f=>api('/api/device',collect(f)),
  vdev:f=>api('/api/device',collect(f)),
  dev:f=>{const o=collect(f);o.remoteHosts=f.elements.remoteHosts.value.split(',').map(s=>s.trim()).filter(Boolean);
   if(o.inference!=='external'){delete o.externalApiKey}return api('/api/device',o).then(r=>{f.elements.externalApiKey.value='';return r})},

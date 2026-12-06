@@ -147,3 +147,9 @@ assets, and keep the system eye shapes/glow treatment rather than adding a secon
   reuse face rendering. For state entry only, at most a single optional 120–160 ms opacity
   transition; no full-screen flash or pulse. Suppress optional motion for reduced motion/night.
   The preview deliberately uses no timer motion so frames are repeatable.
+
+### Local model memory card
+
+Models uses the existing dashboard card, select, muted helper/status text and
+Save/Discard row. No new palette, font, image, spacing, animation or CSS.
+The status is plain text and shows the active cache, not just the saved selection.

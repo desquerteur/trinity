@@ -1,6 +1,7 @@
 package dev.trinity.web
 
 import dev.trinity.TrinityRuntime
+import dev.trinity.intelligence.KvCacheProfile
 import dev.trinity.cluster.CLUSTER_PORT
 import dev.trinity.cluster.Crypto
 import dev.trinity.core.CustomModel
@@ -78,11 +79,15 @@ class WebApi(private val rt: TrinityRuntime) {
         post("/api/device") {
             guarded {
                 val b = body()
+                if (b.has("kvCacheProfile")) require(KvCacheProfile.valid(b.getString("kvCacheProfile"))) {
+                    "Unknown KV cache profile"
+                }
                 rt.store.update { c ->
                     c.copy(
                         deviceName = b.optString("deviceName", c.deviceName).trim().ifBlank { c.deviceName },
                         room = b.optString("room", c.room).trim(),
                         inference = b.optString("inference", c.inference).takeIf { it in setOf("auto", "local", "cluster", "external") } ?: c.inference,
+                        kvCacheProfile = b.optString("kvCacheProfile", c.kvCacheProfile),
                         externalBaseUrl = b.optString("externalBaseUrl", c.externalBaseUrl).trim(),
                         externalModel = b.optString("externalModel", c.externalModel).trim(),
                         externalApiKeyEnc = b.optString("externalApiKey", "").trim().let { if (it.isEmpty()) c.externalApiKeyEnc else if (it == "-") "" else SecretBox.sealString(it) },
@@ -436,7 +441,12 @@ class WebApi(private val rt: TrinityRuntime) {
             .put("mcp", JSONArray().apply {
                 s.mcpServers.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url).put("enabled", it.enabled).put("hasToken", it.tokenEnc.isNotEmpty())) }
             })
-            .put("deviceSettings", JSONObject().put("inference", c.inference).put("externalBaseUrl", c.externalBaseUrl).put("externalModel", c.externalModel)
+            .put("localModel", rt.llama.state.value.let { ls ->
+                JSONObject().put("ready", ls.ready && rt.llama.running).put("loading", ls.loading)
+                    .put("cacheProfile", ls.cacheProfile)
+            })
+            .put("deviceSettings", JSONObject().put("inference", c.inference).put("externalBaseUrl", c.externalBaseUrl)
+                .put("kvCacheProfile", c.kvCacheProfile).put("externalModel", c.externalModel)
                 .put("hasExternalKey", c.externalApiKeyEnc.isNotEmpty()).put("portableMode", c.portableMode).put("muted", c.muted)
                 .put("wakeSensitivity", c.wakeSensitivity.toDouble()).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds)
                 .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", s.updateChannel).put("room", c.room).put("deviceName", c.deviceName))

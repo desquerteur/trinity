@@ -12,6 +12,7 @@ import dev.trinity.core.Role
 import dev.trinity.core.RolePolicy
 import dev.trinity.core.TLog
 import dev.trinity.intelligence.Brain
+import dev.trinity.intelligence.KvCacheProfile
 import dev.trinity.intelligence.LlamaRuntime
 import dev.trinity.intelligence.GgufInfo
 import dev.trinity.intelligence.ModelStartup
@@ -145,6 +146,7 @@ class TrinityRuntime(val context: Context) {
         val wanted: ModelSpec?,
         val computeMode: String,
         val mode: String,
+        val kvCacheProfile: KvCacheProfile,
         val worker: Boolean,
         val combined: Boolean,
         val follower: Boolean,
@@ -377,7 +379,7 @@ class TrinityRuntime(val context: Context) {
             })
         }
         return ModelPolicy(c.systemId, enabled, wanted, c.system.computeMode, mode,
-            worker, combined, combined && !view.isCoordinator, if (combined) view.term else 0L, peers)
+            KvCacheProfile.effective(c.kvCacheProfile, c.system.computeMode), worker, combined, combined && !view.isCoordinator, if (combined) view.term else 0L, peers)
     }
 
     private fun modelPlan(policy: ModelPolicy, onDemand: Boolean): ModelPlan? {
@@ -430,7 +432,13 @@ class TrinityRuntime(val context: Context) {
     private suspend fun startModel(plan: ModelPlan, publish: (() -> Unit) -> Boolean): Boolean {
         if (!publish { failedSplit = null }) return false
         suspend fun startLocal(spec: ModelSpec): Boolean {
-            val ok = llama.start(spec.id, ModelCatalog.localPath(context, spec), publish = publish)
+            val file = ModelCatalog.localPath(context, spec)
+            val requested = plan.policy.kvCacheProfile
+            var ok = llama.start(spec.id, file, cacheProfile = requested, publish = publish)
+            if (!ok && requested != KvCacheProfile.DEFAULT && publish {}) {
+                TLog.w("Compute", "KV profile ${requested.id} unavailable; retrying with default")
+                ok = llama.start(spec.id, file, publish = publish)
+            }
             if (ok) publish {
                 if (onDemandPolicy == plan.policy) onDemandUntil = now() + 120_000L
                 failedSplit = failedSplit?.copy(retryAt = now() + 30_000L)

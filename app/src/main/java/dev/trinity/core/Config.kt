@@ -123,6 +123,8 @@ data class DeviceConfig(
     val speechRate: Float = 1.0f,
     val muted: Boolean = false,
     val inference: String = "auto", // auto | local | cluster | external
+    /** Local llama-server cache override; active only in explicit single compute mode. */
+    val kvCacheProfile: String = "default",
     val externalBaseUrl: String = "",
     val externalModel: String = "",
     val externalApiKeyEnc: String = "",
