@@ -87,6 +87,8 @@ class Brain(
     @Volatile var lastSource = ""; private set
     /** Web sources behind the last answer (empty if none were used). */
     @Volatile var lastSources: List<WebResearch.Source> = emptyList(); private set
+    /** Requests this device answers itself, without the LLM (timers, alarms, reminders); null = not one of them. */
+    @Volatile var localCommand: ((String) -> String?)? = null
 
     fun systemPrompt(): String {
         val c = store.current
@@ -128,6 +130,13 @@ class Brain(
     suspend fun answer(userText: String, onDelta: suspend (String) -> Unit, onReset: suspend () -> Unit): String {
         val c = store.current
         lastSources = emptyList()
+        // timers, alarms and reminders: understood and set here, deterministically, on this device
+        runCatching { localCommand?.invoke(userText) }.onFailure { TLog.e("Brain", "local command", it) }.getOrNull()?.let { text ->
+            lastSource = "timer"
+            onDelta(text)
+            remember(userText, text)
+            return text
+        }
         // time and date come straight from the clock - fast and never made up
         val kind = WebResearch.classify(userText)
         if (kind == WebResearch.Kind.TIME || kind == WebResearch.Kind.DATE) {

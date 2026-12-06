@@ -164,6 +164,8 @@ private fun exprFor(s: EyeState) = when (s) {
     EyeState.ERROR -> Expr(0.55f, 0.95f, 0.9f, -12f, 0f, 0f, 0.9f, 0.1f)
     EyeState.MUTED -> Expr(0.18f, 0.9f, 1f, 0f, 0f, 0f, 0.4f, 0.3f)
     EyeState.DISCONNECTED -> Expr(0.45f, 0.9f, 1f, -6f, 0f, 0.1f, 0.45f, 0.4f)
+    // a timer rings: wide awake, bright, looking up a little
+    EyeState.ALERT -> Expr(1f, 1.2f, 1.1f, 3f, 0f, 0f, 1.3f, -0.2f)
 }
 
 /** A damped spring integrated with semi-implicit Euler; stable for the 8 ms sub-steps used here. */
@@ -453,7 +455,7 @@ class FaceController(private val rng: Random = Random.Default) {
         val st = state
         val e = EXPR[st.ordinal]
         busy = st == EyeState.LISTENING || st == EyeState.UNDERSTANDING || st == EyeState.THINKING ||
-            st == EyeState.SPEAKING || st == EyeState.ERROR
+            st == EyeState.SPEAKING || st == EyeState.ERROR || st == EyeState.ALERT
         if (st != lastState) { lastState = st; wanderT = 0f; fullRateFor = 1.5f }
         fullRateFor = max(0f, fullRateFor - dtReal)
 
@@ -476,7 +478,7 @@ class FaceController(private val rng: Random = Random.Default) {
         val moodGain = if (busy) 0.25f else 1f
 
         // ---- voice level
-        val raw = when (st) { EyeState.SPEAKING -> ttsLevel; EyeState.LISTENING -> micLevel; else -> 0f }.coerceIn(0f, 1f)
+        val raw = when (st) { EyeState.SPEAKING, EyeState.ALERT -> ttsLevel; EyeState.LISTENING -> micLevel; else -> 0f }.coerceIn(0f, 1f)
         lvl += (raw - lvl) * (1f - exp(-dtReal / (if (raw > lvl) 0.03f else 0.11f)))
         if (st == EyeState.LISTENING) {
             val mic = micLevel
@@ -537,7 +539,7 @@ class FaceController(private val rng: Random = Random.Default) {
         tScan = if (st == EyeState.THINKING || st == EyeState.UNDERSTANDING) 1f else 0f
         tCoverL = if (dragging && overEye < 0) 1f else 0f
         tCoverR = if (dragging && overEye > 0) 1f else 0f
-        tLiveGain = when (st) { EyeState.SPEAKING -> 0.16f; EyeState.LISTENING -> 0.10f; else -> 0f }
+        tLiveGain = when (st) { EyeState.SPEAKING, EyeState.ALERT -> 0.16f; EyeState.LISTENING -> 0.10f; else -> 0f }
         tBreathAmp = when (st) { EyeState.SLEEPING -> 0.04f; EyeState.SPEAKING, EyeState.LISTENING -> 0f; else -> 0.015f }
         tErr = if (st == EyeState.ERROR) 1f else 0f
         tGrey = if (st == EyeState.DISCONNECTED || st == EyeState.MUTED) 1f else 0f

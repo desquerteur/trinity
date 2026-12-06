@@ -96,6 +96,13 @@ class TrinityRuntime(val context: Context) {
     }
     val voice = VoicePipeline(context, store, cluster, brain, stt, androidStt, tts, scope) { store.current.onboarded }
     val updates = UpdateManager(context, scope, { store.current.system.updateChannel == "prerelease" }, { cluster.view.value.members }, { store.current.deviceId })
+    val timers = dev.trinity.timers.TimerManager(context, scope, { store.current.system.language }, { store.current.system.assistantName })
+
+    init {
+        brain.localCommand = { timers.handle(it) }
+        timers.ringer = { _, text -> voice.ring(text) }
+        timers.stopper = { voice.stopRing() }
+    }
 
     private val _portableEvent = MutableStateFlow("")
     val portableEvent: StateFlow<String> = _portableEvent
@@ -149,6 +156,7 @@ class TrinityRuntime(val context: Context) {
         scope.launch { store.config.collect { recomputeRoles() } }
         voice.start()
         updates.start()
+        timers.start()
     }
 
     /** Applies portable mode: effective roles from wanted roles, power state and the cluster. */

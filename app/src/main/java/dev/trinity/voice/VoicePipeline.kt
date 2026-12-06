@@ -11,6 +11,7 @@ import dev.trinity.intelligence.SentenceSplitter
 import dev.trinity.intelligence.speakable
 import dev.trinity.voice.wakeword.MicroWakeWordDetector
 import dev.trinity.voice.wakeword.WakeWordCatalog
+import dev.trinity.voice.wakeword.loadStop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +25,7 @@ import kotlinx.coroutines.runBlocking
 import java.nio.ByteOrder
 
 /** States of the face (spec §5); each reflects a real system state. */
-enum class EyeState { SLEEPING, IDLE, AWAKENING, LISTENING, UNDERSTANDING, THINKING, SPEAKING, HAPPY, CONFUSED, ERROR, MUTED, DISCONNECTED }
+enum class EyeState { SLEEPING, IDLE, AWAKENING, LISTENING, UNDERSTANDING, THINKING, SPEAKING, HAPPY, CONFUSED, ERROR, MUTED, DISCONNECTED, ALERT }
 
 data class VoiceStatus(
     val state: EyeState = EyeState.IDLE,
@@ -75,8 +76,80 @@ class VoicePipeline(
 
     fun triggerPushToTalk() { pushToTalk = true; lastInteraction = System.currentTimeMillis() }
 
-    /** Stops speaking / the current turn (tap on the eyes while Trinity talks). */
-    fun interrupt() { cancelTurn = true; tts.stop() }
+    /** Stops a ringing timer, or speaking / the current turn (tap on the eyes while Trinity talks). */
+    fun interrupt() { if (stopRing()) return; cancelTurn = true; tts.stop() }
+
+    // ------------------------------------------------------------------ ringing timers and alarms
+
+    @Volatile private var ringStop = false
+    @Volatile var ringing = false; private set
+    private val ringMutex = kotlinx.coroutines.sync.Mutex()
+    private var stopDetector: MicroWakeWordDetector? = null
+
+    /**
+     * Rings a timer/alarm/reminder: a chime and [text], repeated with the alert face until [stopRing]
+     * ("Stopp", the wake word, a tap, the notification) or after [dev.trinity.timers.TimerManager.RING_MS].
+     * A second timer that fires meanwhile rings right after this one.
+     */
+    suspend fun ring(text: String) {
+        ringMutex.lock()
+        try {
+            ringStop = false
+            ringing = true
+            lastInteraction = System.currentTimeMillis()
+            set(EyeState.ALERT, text)
+            // after a reboot the voice loads a few seconds after the node starts
+            var waited = 0
+            while (!tts.ready && waited < 30_000 && !ringStop) { kotlinx.coroutines.delay(250); waited += 250 }
+            val until = System.currentTimeMillis() + dev.trinity.timers.TimerManager.RING_MS
+            var round = 0
+            while (!ringStop && round < 12 && System.currentTimeMillis() < until) {
+                set(EyeState.ALERT, text)
+                kotlinx.coroutines.withContext(Dispatchers.IO) { chime() }
+                if (ringStop) break
+                if (tts.ready) runCatching { tts.speak(text, store.current.system.speechRate) }.onFailure { TLog.e(TAG, "ring tts", it) }
+                round++
+                var p = 0
+                while (!ringStop && p < 2500) { kotlinx.coroutines.delay(100); p += 100 }
+                lastInteraction = System.currentTimeMillis()
+            }
+            TLog.i(TAG, "ring ended after $round round(s)${if (ringStop) " (stopped)" else ""}")
+        } finally {
+            ringing = false
+            ringStop = false
+            if (_status.value.state == EyeState.ALERT) set(EyeState.HAPPY, "")
+            lastInteraction = System.currentTimeMillis()
+            ringMutex.unlock()
+            if (_status.value.state == EyeState.HAPPY) { kotlinx.coroutines.delay(600); if (_status.value.state == EyeState.HAPPY) set(EyeState.IDLE, "") }
+        }
+    }
+
+    /** Silences a ringing timer; false if nothing rang. */
+    fun stopRing(): Boolean {
+        if (!ringing) return false
+        ringStop = true
+        tts.stop()
+        TLog.i(TAG, "ring stopped")
+        return true
+    }
+
+    private fun chime() {
+        runCatching {
+            val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90)
+            repeat(3) {
+                if (ringStop) return@repeat
+                tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 160)
+                Thread.sleep(320)
+            }
+            Thread.sleep(150)
+            tg.release()
+        }
+    }
+
+    /** Detector for "Stop" (bundled microWakeWord model), only run while something rings. */
+    private fun stopDetectorOrNull(): MicroWakeWordDetector? = stopDetector ?: runCatching {
+        MicroWakeWordDetector(listOf(WakeWordCatalog.loadStop(context)))
+    }.onFailure { TLog.w(TAG, "stop word model: ${it.message}") }.getOrNull().also { stopDetector = it }
 
     /** Speaks an announcement (from another device or the coordinator). */
     fun announce(text: String) {
@@ -134,6 +207,16 @@ class VoicePipeline(
                         if (peak >= cut * 0.5f) TLog.i(TAG, "wake near-miss p=${"%.2f".format(peak)} (cutoff ${"%.2f".format(cut)})")
                     }
                 }
+                // while a timer rings, "Stopp", the wake word or a tap silences it (no conversation starts)
+                if (ringing) {
+                    val stopWord = stopDetectorOrNull()?.detect(frame.duplicate().order(ByteOrder.LITTLE_ENDIAN)) != null
+                    if (triggered || stopWord) {
+                        TLog.i(TAG, if (stopWord) "stop word heard" else "wake word / tap while ringing")
+                        stopRing()
+                        detector!!.reset()
+                        continue
+                    }
+                }
                 if (!triggered) continue
 
                 lastInteraction = System.currentTimeMillis()
@@ -158,6 +241,7 @@ class VoicePipeline(
         } finally {
             mic.stop()
             detector?.close(); detector = null
+            stopDetector?.close(); stopDetector = null
         }
     }
 

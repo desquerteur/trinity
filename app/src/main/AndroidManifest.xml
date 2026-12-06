@@ -23,6 +23,11 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- integrated updater: installs newer signed Trinity builds through PackageInstaller -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- timers, alarms and reminders: exact alarms (also in doze), re-armed after a reboot, full-screen ring -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -70,6 +75,18 @@
         <receiver
             android:name=".update.InstallResultReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".timers.TimerReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".timers.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".update.PackageReplacedReceiver"

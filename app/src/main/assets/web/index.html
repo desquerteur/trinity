@@ -93,6 +93,11 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <p class="dim small">Every Trinity phone serves this same page with the same shared settings, so any phone's address works. trinity.local follows the current coordinator.</p>
   <div class="small dim" id="ovCluster"></div>
  </div>
+ <div class="card">
+  <h3>Timers, alarms &amp; reminders <span class="dim small">· on <span class="jDevName">this phone</span></span></h3>
+  <div id="tmList"></div>
+  <form id="tmF" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="tmIn" autocomplete="off" placeholder="Timer 10 Minuten · Weck mich um 7 · Erinnere mich morgen um 8 an den Müll"><button>Set</button></form>
+ </div>
  <div class="grid" id="ovMembers"></div>
 </section>
 
@@ -343,7 +348,7 @@ function render(){
  const dot=$('#hDot');dot.className='dot '+(c.connected||!c.paired?'on':'off')+(d.isCoordinator?' coord':'');
  dot.title=(c.paired?(c.connected?'Connected to cluster':'Not connected to cluster'):'Not paired')+(d.isCoordinator?' · coordinator':'');
  $$('.jDevName').forEach(e=>e.textContent=d.deviceName||'this phone');
- renderOverview(d,c);renderAssistant(sy);renderVoice(sy);renderModels(sy);renderMcp();renderDevice(d,sy);renderUpdate();
+ renderOverview(d,c);renderTimers();renderAssistant(sy);renderVoice(sy);renderModels(sy);renderMcp();renderDevice(d,sy);renderUpdate();
 }
 function memberCard(m,c,selfId){
  const s=m.status||{},roles=m.roles||[],coord=m.deviceId===c.coordinatorId;
@@ -381,6 +386,28 @@ function renderOverview(d,c){
  const oh=others.length?'<p class="dim" style="margin-top:14px">Other devices: '+others.map(m=>'<a href="'+esc(safeUrl(m.webUrl))+'" target="_blank" rel="noopener">Open '+esc(m.name)+'\'s settings ↗</a>').join(' · ')+'</p>':'';
  $$('.jOthers').forEach(e=>setHTML(e,oh));
 }
+/* ---------- timers ---------- */
+const tmIcon=k=>k==='timer'?'⏱':k==='alarm'?'⏰':'🔔';
+function fmtLeft(ms){const s=Math.max(0,Math.ceil(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')}
+function renderTimers(){
+ if(!S)return;const list=S.timers||[];
+ const head=S.ringing?'<div class="row" style="align-items:center;gap:10px"><b>🔔 Ringing: '+esc(S.ringing)+'</b><button type="button" id="tmStop">Stop</button></div>':'';
+ const body=list.length?list.map(t=>'<div class="row" style="align-items:center;justify-content:space-between;gap:10px"><span>'+tmIcon(t.kind)+' <b class="tmW" data-id="'+esc(t.id)+'"></b> '+esc(t.title)+'</span><button type="button" class="tmX" data-id="'+esc(t.id)+'">Cancel</button></div>').join('')
+  :'<div class="dim small">Nothing set. Say „Hey Luna, stell einen Timer auf 10 Minuten“ or type it below.</div>';
+ setHTML($('#tmList'),head+body);tickTimers();
+}
+function tickTimers(){
+ if(!S)return;const age=Date.now()-(S._at||Date.now());
+ (S.timers||[]).forEach(t=>{const e=document.querySelector('.tmW[data-id="'+t.id+'"]');if(!e)return;const left=t.remainingMs-age;
+  e.textContent=t.kind==='timer'?fmtLeft(left):new Date(Date.now()+left).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})});
+}
+setInterval(()=>{if(!document.hidden)tickTimers()},1000);
+$('#tmList').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.id==='tmStop')act(()=>api('/api/timers/stop',{}),'Stopped');
+ else if(b.classList.contains('tmX'))act(()=>api('/api/timers/cancel',{id:b.dataset.id}),'Cancelled')});
+$('#tmF').addEventListener('submit',async e=>{e.preventDefault();const i=$('#tmIn'),t=i.value.trim();if(!t)return;
+ try{const j=await api('/api/timers',{text:t});i.value='';toast(j.answer||'Set',1);poll()}catch(x){toast(x.message)}});
+
 function renderAssistant(sy){const f=F('assistant');if(canFill(f))fill(f,sy)}
 function modelOpts(kind,filt){
  return (S.models||[]).filter(m=>m.kind===kind&&(!filt||filt(m))).map(m=>[m.id,(m.title||m.id)+(m.sizeBytes?' · '+fmtB(m.sizeBytes):'')+(m.ramMb?' · needs '+fmtMb(m.ramMb)+' RAM':'')+(m.installed?'':' · not downloaded here')]);
@@ -543,7 +570,7 @@ $('#nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)l
 window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
 async function poll(){
  if(busy)return;busy=true;
- try{S=await api('/api/state');if(conn===false)toast('Connection restored',1);conn=true;render();if(cur==='log'&&$('#logAuto').checked)loadLog(true)}
+ try{S=await api('/api/state');S._at=Date.now();if(conn===false)toast('Connection restored',1);conn=true;render();if(cur==='log'&&$('#logAuto').checked)loadLog(true)}
  catch(e){if(conn!==false)toast(e.message);conn=false;const d=$('#hDot');d.className='dot off';d.title='No connection';$('#hDev').textContent='No connection to the phone – retrying…'}
  finally{busy=false}
 }

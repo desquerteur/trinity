@@ -65,6 +65,14 @@ object WakeWordCatalog {
     }
 }
 
+/** The bundled "Stop" model (not offered as a wake word): silences a ringing timer. */
+fun WakeWordCatalog.loadStop(context: Context, sensitivity: Float = 0f): MicroWakeWordModel {
+    val m = Json { ignoreUnknownKeys = true }.decodeFromString(WakeWordManifest.serializer(), context.assets.open("wakewords/stop.json").bufferedReader().readText())
+    val bytes = context.assets.open("wakewords/${m.model}").readBytes()
+    val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).apply { put(bytes); rewind() }
+    return MicroWakeWordModel("stop", buf, (m.micro.probability_cutoff - sensitivity).coerceIn(0.3f, 0.99f), m.micro.sliding_window_size)
+}
+
 data class Detection(val id: String, val probability: Float)
 
 private const val SAMPLES_PER_CHUNK = 160 // 10 ms at 16 kHz

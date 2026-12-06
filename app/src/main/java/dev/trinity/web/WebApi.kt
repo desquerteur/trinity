@@ -180,6 +180,30 @@ class WebApi(private val rt: TrinityRuntime) {
             }
         }
 
+        // timers, alarms and reminders of the phone serving the page
+        get("/api/timers") { guarded { ok(timersJson()) } }
+        post("/api/timers") {
+            guarded {
+                val b = body()
+                val text = b.optString("text").trim()
+                val answer = if (text.isNotEmpty()) rt.timers.handle(text) ?: error("Not understood as a timer, alarm or reminder – try \"10 Minuten Nudeln\" or \"Erinnere mich morgen um 8 an den Müll\"")
+                else {
+                    val s = b.optLong("seconds", 0)
+                    require(s in 1..86_400) { "seconds must be between 1 and 86400" }
+                    rt.timers.setTimer(s * 1000, b.optString("label").trim().take(40))
+                }
+                ok(timersJson().put("answer", answer))
+            }
+        }
+        post("/api/timers/cancel") {
+            guarded {
+                val b = body()
+                if (b.optBoolean("all")) rt.timers.cancelAll() else require(rt.timers.cancel(b.optString("id"))) { "no such timer" }
+                ok(timersJson())
+            }
+        }
+        post("/api/timers/stop") { guarded { ok(timersJson().put("stopped", rt.timers.stopRinging())) } }
+
         post("/api/update/check") { guarded { rt.updates.check(manual = true); ok(JSONObject()) } }
         post("/api/update/install") { guarded { rt.updates.downloadAndInstall(); ok(JSONObject()) } }
     }
@@ -245,6 +269,19 @@ class WebApi(private val rt: TrinityRuntime) {
         return "http://$ip$suffix/" to "http://${LOCAL_NAME}$suffix/"
     }
 
+    private fun timersJson(): JSONObject {
+        val now = System.currentTimeMillis()
+        val de = rt.store.current.system.language != "en"
+        return JSONObject()
+            .put("timers", JSONArray().apply {
+                rt.timers.items.value.forEach { t ->
+                    put(JSONObject().put("id", t.id).put("kind", t.kind).put("label", t.label).put("title", dev.trinity.timers.TimerText.title(t, de))
+                        .put("fireAt", t.fireAt).put("remainingMs", (t.fireAt - now).coerceAtLeast(0)).put("durationMs", t.durationMs))
+                }
+            })
+            .put("ringing", rt.timers.ringing.value?.let { dev.trinity.timers.TimerText.title(it, de) } ?: "")
+    }
+
     private fun state(): JSONObject {
         val c = rt.store.current
         val s = c.system
@@ -304,6 +341,7 @@ class WebApi(private val rt: TrinityRuntime) {
             .put("update", JSONObject().put("current", rt.updates.versionName).put("phase", upd.phase).put("message", upd.message)
                 .put("offer", upd.offer?.let { JSONObject().put("versionName", it.versionName).put("notes", it.notes) } ?: JSONObject.NULL))
             .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", "").put("wifiBand", net.wifiBand))
+            .also { o -> timersJson().let { t -> o.put("timers", t.get("timers")).put("ringing", t.get("ringing")) } }
     }
 
     companion object {

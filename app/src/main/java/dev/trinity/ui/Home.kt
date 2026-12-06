@@ -103,6 +103,9 @@ fun Home(onNavigate: (String) -> Unit) {
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(face) { rt.voice.status.collect { face.micLevel = it.micLevel } }
     LaunchedEffect(face) { rt.tts.level.collect { face.ttsLevel = it } }
+    val timers by rt.timers.items.collectAsState()
+    // a timer starts ringing: he jumps (startle), then keeps the wide-awake alert face
+    LaunchedEffect(voice.state) { if (voice.state == EyeState.ALERT) face.startle() }
 
     val active = voice.state !in setOf(EyeState.IDLE, EyeState.SLEEPING, EyeState.MUTED, EyeState.DISCONNECTED)
     val idleFor = now - maxOf(rt.voice.lastInteraction, lastTouch) // touching the face keeps it awake
@@ -120,7 +123,7 @@ fun Home(onNavigate: (String) -> Unit) {
     val talkOrStop = remember {
         {
             when (rt.voice.status.value.state) {
-                EyeState.SPEAKING, EyeState.THINKING -> rt.voice.interrupt()
+                EyeState.SPEAKING, EyeState.THINKING, EyeState.ALERT -> rt.voice.interrupt()
                 else -> rt.voice.triggerPushToTalk()
             }
         }
@@ -189,7 +192,7 @@ fun Home(onNavigate: (String) -> Unit) {
                                 face.poke(if (downZone == FaceZone.LEFT_EYE) -1 else 1, hard = tapSeries >= 2)
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 val st = rt.voice.status.value.state
-                                if (st == EyeState.SPEAKING || st == EyeState.THINKING) rt.voice.interrupt()
+                                if (st == EyeState.SPEAKING || st == EyeState.THINKING || st == EyeState.ALERT) rt.voice.interrupt()
                             }
                             !live || tapSeries == 1 -> talkOrStop()
                             tapSeries == 2 -> face.startle()
@@ -215,6 +218,20 @@ fun Home(onNavigate: (String) -> Unit) {
             Column(Modifier.align(Alignment.Center).padding(start = (shift * 6).coerceAtLeast(0).dp, top = (shift * -5).coerceAtLeast(0).dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)), color = Color(cfg.system.eyeColor).copy(alpha = if (night) 0.35f else 0.8f), fontSize = 88.sp)
                 if (cfg.system.standby == "clock_date") Text(SimpleDateFormat("EEEE, d. MMMM", Locale.getDefault()).format(Date(now)), color = TextDim, fontSize = 18.sp)
+            }
+        }
+
+        // running timers, alarms and reminders: a small countdown at the top (also on the standby clock)
+        if (timers.isNotEmpty() && !menu) {
+            val de = cfg.system.language != "en"
+            Column(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                timers.take(3).forEach { t ->
+                    Text(
+                        dev.trinity.timers.TimerText.chip(t, now, de),
+                        color = Color(cfg.system.eyeColor).copy(alpha = if (standby || night) 0.45f else 0.8f),
+                        fontSize = if (t.kind == "timer") 18.sp else 14.sp, maxLines = 1,
+                    )
+                }
             }
         }
 
