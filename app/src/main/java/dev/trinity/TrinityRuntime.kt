@@ -212,6 +212,12 @@ class TrinityRuntime(val context: Context) {
                 )
             }
         }
+        // 0.3.27: trainings from 0.3.19–0.3.26 could be calibrated to the 0.99 cap, above anything the
+        // user's own voice reaches (Noriel's live "Luna" scored 0.94). Bring those to a usable 0.92 once.
+        if (cluster.view.value.isCoordinator && store.current.system.nameEnabled && store.current.system.nameThreshold >= 0.985f) {
+            TLog.w("Name", "threshold ${store.current.system.nameThreshold} from an older calibration is out of reach; using 0.92")
+            cluster.updateSystemConfig { it.copy(nameThreshold = 0.92f) }
+        }
         val sys = store.current.system
         // speech models: every voice satellite needs STT + TTS locally (audio never leaves the device)
         if (Role.VOICE_SATELLITE in roles || Role.STANDALONE in roles) {

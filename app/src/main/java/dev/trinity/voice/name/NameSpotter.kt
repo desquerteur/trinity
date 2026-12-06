@@ -186,6 +186,21 @@ object NameTrainer {
         return e.maxOfOrNull { x -> templates.maxOf { SpeechEmbedder.dot(x, it) } } ?: 0f
     }
 
+    /**
+     * Best room-noise score, counted only where the room was audible: the live spotter is gated on
+     * sound, so near-silent stretches (which look like the quiet ends of the templates) never reach it.
+     */
+    fun roomScore(embedder: SpeechEmbedder, pcm: ShortArray, templates: List<FloatArray>): Float {
+        if (templates.isEmpty()) return 0f
+        val (e, lv) = embedder.embedClip(pcm)
+        if (e.isEmpty()) return 0f
+        val sorted = lv.sorted()
+        val floor = if (sorted.isEmpty()) -90f else sorted[sorted.size / 2]
+        val idx = e.indices.filter { it < lv.size && lv[it] > floor + 8f }
+        if (idx.isEmpty()) return 0.75f
+        return idx.maxOf { i -> templates.maxOf { SpeechEmbedder.dot(e[i], it) } }
+    }
+
     fun train(context: Context, takes: List<ShortArray>, room: ShortArray?, fillers: List<ShortArray>): Result {
         SpeechEmbedder(context).use { emb ->
             // per take: its own template plus one per filler; grouped so leave-one-out drops all of a take
@@ -197,9 +212,13 @@ object NameTrainer {
             require(groups.size >= 3) { "Need at least 3 clear takes of the name (got ${groups.size})" }
             val all = groups.flatMap { it.second }
             val loo = groups.indices.map { i -> bestScore(emb, pad(groups[i].first), groups.filterIndexed { j, _ -> j != i }.flatMap { it.second }) }
-            val roomScore = room?.let { bestScore(emb, it, all) } ?: 0.75f
+            val roomScore = room?.let { roomScore(emb, it, all) } ?: 0.75f
             val looMin = loo.min()
-            val thr = maxOf(roomScore + 0.10f, looMin - 0.03f).coerceIn(0.80f, 0.99f)
+            val looMean = loo.average().toFloat()
+            // 0.3.27: the threshold must stay below what the user's own takes reach (looMean). Before, a
+            // room score of 0.93 pushed it to 0.99, and Noriel's live "Luna" (0.94) never triggered.
+            val cap = minOf(0.97f, looMean - 0.02f).coerceAtLeast(0.80f)
+            val thr = maxOf(roomScore + 0.05f, looMin - 0.03f).coerceIn(0.80f, cap)
             TLog.i("Name", "trained: ${groups.size} takes, ${all.size} templates, LOO min ${"%.3f".format(looMin)} mean ${"%.3f".format(loo.average())}, room ${"%.3f".format(roomScore)} -> threshold ${"%.3f".format(thr)}")
             return Result(all, thr, looMin, loo.average().toFloat(), roomScore, groups.size, takes.size - groups.size)
         }
