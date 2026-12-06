@@ -57,6 +57,8 @@ class WebApi(private val rt: TrinityRuntime) {
                         sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
                         sttEngine = b.optString("sttEngine", s.sttEngine).takeIf { it in setOf("android", "whisper") } ?: s.sttEngine,
                         memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
+                        computeBench = if (b.optBoolean("resetBench")) emptyMap() else s.computeBench,
+                        computeAuto = if (b.optBoolean("resetBench")) "single" else s.computeAuto,
                         computeMode = b.optString("computeMode", s.computeMode).takeIf { it in setOf("auto", "single", "combined") } ?: s.computeMode,
                         searchUrl = b.optString("searchUrl", s.searchUrl).trim().takeIf { it.isEmpty() || it.startsWith("http") } ?: s.searchUrl,
                     ).let { sharedFrom(b, it) }

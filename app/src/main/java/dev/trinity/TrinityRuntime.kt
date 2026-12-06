@@ -228,6 +228,7 @@ class TrinityRuntime(val context: Context) {
                     TLog.i("Compute", "combined compute across ${workers.size} workers: ${workers.joinToString()}")
                     val ok = llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec), rpc = workers)
                     if (!ok) {
+                        if (workers.isNotEmpty()) combinedFailed = true
                         TLog.w("Compute", "combined start failed; falling back to this phone alone")
                         llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec))
                     }
@@ -259,6 +260,9 @@ class TrinityRuntime(val context: Context) {
      * together, store both speeds in the shared config and keep the faster. A model too big for one
      * phone goes straight to combined. A new phone set or model gets measured again.
      */
+    @Volatile private var autoCombinedSince = 0L
+    @Volatile private var combinedFailed = false
+
     private suspend fun autoCompute(spec: dev.trinity.models.ModelSpec) {
         val sys = store.current.system
         val ls = llama.state.value
@@ -271,6 +275,8 @@ class TrinityRuntime(val context: Context) {
         val combinedKey = "${spec.id}|combined$phones"
         val (ramTotal, _) = DeviceProbe.memInfoMb(context)
         val tooBig = spec.ramMb > 0 && spec.ramMb > ramTotal * 0.6
+        if (sys.computeAuto == "combined") { if (autoCombinedSince == 0L) autoCombinedSince = System.currentTimeMillis() }
+        else { autoCombinedSince = 0L; combinedFailed = false }
         suspend fun choose(next: String, why: String) {
             if (sys.computeAuto == next) return
             TLog.i("Compute", "auto: $next ($why)")
@@ -289,7 +295,10 @@ class TrinityRuntime(val context: Context) {
             sys.computeAuto == "single" && combinedKey !in sys.computeBench ->
                 choose("combined", "measuring $phones phones together")
             // the combined start fell back to this phone alone: combined does not work with this set
-            sys.computeAuto == "combined" && ls.rpc.isEmpty() && combinedKey !in sys.computeBench -> record(combinedKey, 0f)
+            // (the other phones need a moment to start their workers, so only a real failed start or
+            // three minutes without workers count)
+            sys.computeAuto == "combined" && ls.rpc.isEmpty() && combinedKey !in sys.computeBench &&
+                (combinedFailed || System.currentTimeMillis() - autoCombinedSince > 180_000) -> record(combinedKey, 0f)
             sys.computeAuto == "combined" && ls.rpc.size == phones && combinedKey !in sys.computeBench ->
                 record(combinedKey, llama.benchmark())
             singleKey in sys.computeBench && combinedKey in sys.computeBench -> {
