@@ -235,6 +235,7 @@ class VoicePipeline(
                     lastInteraction = System.currentTimeMillis()
                     _status.value = _status.value.copy(lastHeard = dbg, caption = dbg, sttUsed = "debug", sttMs = 0)
                     answer(mic, dbg)
+                    runCatching { runBlocking { cluster.voiceSession(false) } }
                     detector!!.reset()
                     if (_status.value.state !in setOf(EyeState.ERROR, EyeState.CONFUSED)) set(EyeState.IDLE)
                     continue
@@ -301,9 +302,17 @@ class VoicePipeline(
 
     /** One or more turns: listen, transcribe, answer, then listen again for a follow-up. */
     private fun conversation(mic: AudioInput, ep: Endpointer) {
+        try { conversationTurns(mic, ep) }
+        finally { runCatching { runBlocking { cluster.voiceSession(false) } } }
+    }
+
+    private fun conversationTurns(mic: AudioInput, ep: Endpointer) {
         var followUp = false
         while (!Thread.currentThread().isInterrupted) {
             cancelTurn = false
+            // this phone owns the voice while the conversation lasts: other phones that hear "Luna"
+            // meanwhile lose the arbitration (0.3.30)
+            runCatching { runBlocking { cluster.voiceSession(true) } }
             val c = store.current
             set(EyeState.LISTENING, "")
             playCue()
@@ -438,11 +447,16 @@ class VoicePipeline(
         // keep listening for the wake word while thinking/speaking: barge-in
         val det = detector!!
         det.reset()
-        val stopDet = stopDetectorOrNull()?.also { it.reset() }
+        // 0.3.30: the "Stopp" detector fired on the tail of the user's own question and aborted every
+        // answer (14:35, A05s) – off until it is tuned with real recordings; "Hey Luna" or a tap interrupt
+        val stopDet: MicroWakeWordDetector? = null
         var stopWord = false
+        var lastPing = System.currentTimeMillis()
         while ((gen.isActive || speaker.isActive) && !Thread.currentThread().isInterrupted) {
             val f = mic.read()
             if (cancelTurn) break
+            // long answers (big models): keep the conversation claimed at the coordinator
+            if (System.currentTimeMillis() - lastPing > 10_000) { lastPing = System.currentTimeMillis(); scope.launch { runCatching { cluster.voiceSession(true) } } }
             if (det.detect(f.duplicate().order(ByteOrder.LITTLE_ENDIAN)) != null) {
                 TLog.i(TAG, "barge-in")
                 cancelTurn = true

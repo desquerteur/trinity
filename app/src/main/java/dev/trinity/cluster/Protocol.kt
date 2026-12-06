@@ -70,6 +70,14 @@ sealed class Msg {
     @Serializable @SerialName("wake_result")
     data class WakeResult(val eventId: String, val winnerDeviceId: String, val sessionId: String) : Msg()
 
+    /** Member -> coordinator: this device is in a conversation (true) or done (false). 0.3.30. */
+    @Serializable @SerialName("voice_session")
+    data class VoiceSession(val deviceId: String, val active: Boolean) : Msg()
+
+    /** Member -> coordinator: its timers and tombstones, merged into the shared config. 0.3.30. */
+    @Serializable @SerialName("timers_merge")
+    data class TimersMerge(val timers: List<dev.trinity.core.SharedTimer>, val gone: Map<String, Long>) : Msg()
+
     // ---- distributed inference ----
     @Serializable @SerialName("chat")
     data class ChatRequest(val reqId: String, val fromDevice: String, val messages: List<ChatMessage>, val maxTokens: Int, val target: String? = null) : Msg()

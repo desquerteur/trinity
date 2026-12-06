@@ -426,7 +426,12 @@ class ClusterNode(
                 val fresh = conversation.append(m.turns)
                 if (fresh.isNotEmpty()) broadcast(Msg.TurnsAppend(fresh), except = null)
             }
-            is Msg.SetSystemConfig -> applySystemConfigAsCoordinator(m.system)
+            // timers are merged, never replaced: a member's full config may carry a stale timer list
+            is Msg.SetSystemConfig -> applySystemConfigAsCoordinator(
+                dev.trinity.core.TimerMerge.merge(m.system.copy(timers = store.current.system.timers, timerGone = store.current.system.timerGone), m.system.timers, m.system.timerGone, now())
+            )
+            is Msg.TimersMerge -> mergeTimersAsCoordinator(m.timers, m.gone)
+            is Msg.VoiceSession -> onSession(m.deviceId, m.active)
             is Msg.Announce -> { broadcast(m, except = null); onAnnounce(m.text) }
             is Msg.Bye -> { peer.session.close() }
             else -> {}
@@ -479,13 +484,56 @@ class ClusterNode(
     private class WakeGroup(val firstAt: Long, val events: MutableList<Msg.WakeEvent>, var decided: Msg.WakeEvent? = null, var decidedAt: Long = 0)
     @Volatile private var wakeGroup: WakeGroup? = null
 
+    // 0.3.30: the device in a conversation owns the voice until it ends (or 30 s without a sign of
+    // life). Wakes from other devices lose meanwhile – follow-ups and barge-in skip arbitration, so
+    // without this a second phone that heard "Luna" in the follow-up answered as well.
+    @Volatile private var sessionOwner: String? = null
+    @Volatile private var sessionSeen = 0L
+
+    private fun onSession(deviceId: String, active: Boolean) {
+        if (active) { sessionOwner = deviceId; sessionSeen = now() }
+        else if (sessionOwner == deviceId) sessionOwner = null
+    }
+
+    /** Tells the coordinator that this device is in a conversation (true) or finished (false). */
+    suspend fun voiceSession(active: Boolean) {
+        if (!paired) return
+        val me = store.current.deviceId
+        if (isCoordinator) onSession(me, active) else upstream?.send(Msg.VoiceSession(me, active))
+    }
+
+    private suspend fun mergeTimersAsCoordinator(timers: List<dev.trinity.core.SharedTimer>, gone: Map<String, Long>) {
+        val cur = store.current.system
+        val next = dev.trinity.core.TimerMerge.merge(cur, timers, gone, now())
+        if (next.timers != cur.timers || next.timerGone != cur.timerGone) applySystemConfigAsCoordinator(next)
+    }
+
+    /** Merges this device's timers and tombstones into the shared config (through the coordinator). */
+    suspend fun mergeTimers(timers: List<dev.trinity.core.SharedTimer>, gone: Map<String, Long>) {
+        if (isCoordinator || !paired) mergeTimersAsCoordinator(timers, gone)
+        else if (upstream?.send(Msg.TimersMerge(timers, gone)) != true) {
+            // offline: keep it locally; it is sent again when the link comes back (onConnected)
+            store.update { it.copy(system = dev.trinity.core.TimerMerge.merge(it.system, timers, gone, now())) }
+        }
+    }
+
+    /** Called after this device connected to a coordinator (e.g. to send what changed while offline). */
+    @Volatile var onConnected: (suspend () -> Unit)? = null
+
     private suspend fun onWake(e: Msg.WakeEvent) {
         val window = store.current.system.arbitrationWindowMs.toLong()
         val t = now()
         val g = wakeGroup
+        val owner = sessionOwner
+        if (owner != null && owner != e.deviceId && t - sessionSeen < 30_000 && members[owner]?.online == true) {
+            TLog.i(TAG, "arbitration: ${members[e.deviceId]?.name ?: e.deviceId} loses, ${members[owner]?.name ?: owner} is in a conversation")
+            sendWakeResult(e.deviceId, Msg.WakeResult(e.eventId, owner, "busy"))
+            return
+        }
         when {
             g != null && g.decided == null && t - g.firstAt <= window + 300 -> synchronized(g) { g.events += e }
-            g != null && g.decided != null && t - g.decidedAt < 1500 -> sendWakeResult(e.deviceId, Msg.WakeResult(e.eventId, g.decided!!.deviceId, "late"))
+            // the name spotter fires up to ~2 s after the wake word model on another phone
+            g != null && g.decided != null && t - g.decidedAt < 3000 -> sendWakeResult(e.deviceId, Msg.WakeResult(e.eventId, g.decided!!.deviceId, "late"))
             else -> {
                 val ng = WakeGroup(t, mutableListOf(e))
                 wakeGroup = ng
@@ -493,6 +541,7 @@ class ClusterNode(
                     delay(window)
                     val winner = synchronized(ng) { Arbitration.pick(ng.events) } ?: return@launch
                     ng.decided = winner; ng.decidedAt = now()
+                    onSession(winner.deviceId, true)
                     val session = UUID.randomUUID().toString().take(8)
                     TLog.i(TAG, "arbitration: ${ng.events.size} device(s) heard the wake word, winner ${members[winner.deviceId]?.name ?: winner.deviceId}")
                     for (ev in synchronized(ng) { ng.events.toList() }) sendWakeResult(ev.deviceId, Msg.WakeResult(ev.eventId, winner.deviceId, session))
@@ -842,6 +891,7 @@ class ClusterNode(
             TLog.i(TAG, "connected to coordinator ${welcome.member.name} at $host")
             event("Connected to ${welcome.member.name}")
             publish()
+            onConnected?.let { cb -> scope.launch { runCatching { cb() }.onFailure { TLog.w(TAG, "onConnected: ${it.message}") } } }
             scope.launch(Dispatchers.IO) {
                 try {
                     for (f in session.incoming) {

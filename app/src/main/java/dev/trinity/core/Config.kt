@@ -64,6 +64,9 @@ data class SystemConfig(
     /** The trained word (normally the assistant's name) and when it was trained. */
     val nameWord: String = "",
     val nameTrainedAt: Long = 0,
+    /** Timers, alarms and reminders of the whole system (0.3.30); [timerGone]: id -> when it was deleted or stopped. */
+    val timers: List<SharedTimer> = emptyList(),
+    val timerGone: Map<String, Long> = emptyMap(),
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =
@@ -71,6 +74,33 @@ data class SystemConfig(
                 "in one home. You are one single personality, even though you speak through different devices. " +
                 "Answer in the language the user speaks. Keep spoken answers short (one to three sentences) " +
                 "unless the user asks for detail. Never use markdown, lists or emojis - your answer is read aloud."
+    }
+}
+
+/** A timer, alarm or reminder shared by all phones of a system. */
+@Serializable
+data class SharedTimer(
+    val id: String, val kind: String, val label: String = "", val fireAt: Long,
+    val durationMs: Long = 0, val createdAt: Long = 0,
+)
+
+object TimerMerge {
+    private const val KEEP_GONE_MS = 2 * 24 * 3_600_000L
+    /** Past this, a fired item is dropped from the shared list (ring time plus a margin). */
+    const val KEEP_FIRED_MS = 10 * 60_000L
+
+    /**
+     * Union of both sides' timers minus every tombstone; tombstones keep the newest time per id and
+     * expire after two days. Order-independent and idempotent, so any phone's view can be merged in.
+     */
+    fun merge(base: SystemConfig, timers: List<SharedTimer>, gone: Map<String, Long>, now: Long): SystemConfig {
+        val g = HashMap(base.timerGone)
+        gone.forEach { (k, v) -> if (v > (g[k] ?: 0L)) g[k] = v }
+        val keptGone = g.filterValues { now - it < KEEP_GONE_MS }
+        val t = (base.timers + timers).distinctBy { it.id }
+            .filter { it.id !in keptGone && now - it.fireAt < KEEP_FIRED_MS }
+            .sortedBy { it.fireAt }
+        return base.copy(timers = t, timerGone = keptGone)
     }
 }
 

@@ -27,6 +27,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -110,6 +112,14 @@ class TrinityRuntime(val context: Context) {
         }
         timers.ringer = { _, text -> voice.ring(text) }
         timers.stopper = { voice.stopRing() }
+        // 0.3.30: timers belong to the whole system – merged through the coordinator, tombstones for
+        // deletes and stops, re-sent after a reconnect
+        timers.push = { t, g -> cluster.mergeTimers(t, g) }
+        cluster.onConnected = { timers.resync() }
+        scope.launch {
+            store.config.map { it.system.timers to it.system.timerGone }.distinctUntilChanged()
+                .collect { (t, g) -> runCatching { timers.onSystem(t, g) }.onFailure { TLog.w("Timer", "sync in: ${it.message}") } }
+        }
     }
 
     private val _portableEvent = MutableStateFlow("")

@@ -42,6 +42,10 @@ class TimerManager(
 ) {
     private val file = File(context.filesDir, "timers.json")
     private val lock = Any()
+    /** id -> when it was deleted, stopped or done ringing (tombstones, shared with the other phones). */
+    private val gone = HashMap<String, Long>()
+    /** Rung on this phone already (the shared list keeps fired items a few minutes). */
+    private val fired = java.util.Collections.synchronizedSet(HashSet<String>())
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<TimerItem>> = _items
     private val _ringing = MutableStateFlow<TimerItem?>(null)
@@ -52,6 +56,39 @@ class TimerManager(
     var ringer: (suspend (TimerItem, String) -> Unit)? = null
     /** Silences the ring; returns false if nothing was ringing. */
     var stopper: (() -> Boolean)? = null
+    /** Sends timers and tombstones to the shared system config (0.3.30); set by the runtime. */
+    var push: (suspend (List<dev.trinity.core.SharedTimer>, Map<String, Long>) -> Unit)? = null
+
+    private fun TimerItem.shared() = dev.trinity.core.SharedTimer(id, kind, label, fireAt, durationMs, createdAt)
+    private fun dev.trinity.core.SharedTimer.item() = TimerItem(id, kind, label, fireAt, durationMs, createdAt)
+    private fun send(timers: List<TimerItem>, g: Map<String, Long>) {
+        val p = push ?: return
+        scope.launch { runCatching { p(timers.map { it.shared() }, g) }.onFailure { TLog.w(TAG, "sync: ${it.message}") } }
+    }
+
+    /**
+     * The shared config changed (any phone added, deleted or stopped something): take over its
+     * timers and tombstones, arm what is new, disarm what is gone, silence a ring stopped elsewhere.
+     */
+    fun onSystem(timers: List<dev.trinity.core.SharedTimer>, sharedGone: Map<String, Long>) {
+        val (added, removed) = synchronized(lock) {
+            sharedGone.forEach { (k, v) -> if (v > (gone[k] ?: 0L)) gone[k] = v }
+            val incoming = timers.filter { it.id !in gone && it.id !in fired }.map { it.item() }
+            val merged = (_items.value + incoming).distinctBy { it.id }.filter { it.id !in gone }.sortedBy { it.fireAt }
+            val old = _items.value
+            if (merged == old) emptyList<TimerItem>() to emptyList<TimerItem>()
+            else {
+                _items.value = merged; save()
+                merged.filter { m -> old.none { it.id == m.id } } to old.filter { o -> merged.none { it.id == o.id } }
+            }
+        }
+        removed.forEach { disarm(it); TLog.i(TAG, "${it.kind} ${it.id} deleted on another phone") }
+        added.forEach { arm(it); TLog.i(TAG, "${it.kind} ${it.id} set on another phone") }
+        _ringing.value?.let { r -> if (synchronized(lock) { r.id in gone }) { TLog.i(TAG, "ring of ${r.id} stopped on another phone"); stopper?.invoke() } }
+    }
+
+    /** Sends everything this phone knows (after a reconnect: what changed while it was offline). */
+    fun resync() = send(_items.value, synchronized(lock) { HashMap(gone) })
 
     @Volatile private var pending: Pair<TimerParser.Cmd.NeedTime, Long>? = null
     @Volatile private var started = false
@@ -68,6 +105,7 @@ class TimerManager(
             if (stale.isNotEmpty()) { TLog.i(TAG, "dropped ${stale.size} missed"); _items.value = keep; save() }
         }
         rearm()
+        resync() // timers from before 0.3.30 (this phone only) join the shared list
         scope.launch {
             while (isActive) {
                 delay(1000)
@@ -150,6 +188,7 @@ class TimerManager(
         val item = TimerItem(UUID.randomUUID().toString().replace("-", "").take(10), kind, label, fireAt, durationMs, now)
         synchronized(lock) { _items.value = (_items.value + item).sortedBy { it.fireAt }; save() }
         arm(item)
+        send(listOf(item), emptyMap())
         TLog.i(TAG, "set ${item.kind} ${item.id}, rings in ${(fireAt - now) / 1000} s")
         return item
     }
@@ -162,9 +201,10 @@ class TimerManager(
 
     fun cancel(id: String): Boolean {
         val item = synchronized(lock) {
-            _items.value.firstOrNull { it.id == id }?.also { _items.value = _items.value - it; save() }
+            _items.value.firstOrNull { it.id == id }?.also { gone[id] = System.currentTimeMillis(); _items.value = _items.value - it; save() }
         } ?: return false
         disarm(item)
+        send(emptyList(), mapOf(id to System.currentTimeMillis()))
         TLog.i(TAG, "cancelled ${item.kind} ${item.id}")
         return true
     }
@@ -176,7 +216,7 @@ class TimerManager(
     /** Rings [id] now (alarm, ticker or notification); does nothing if it already rang or was cancelled. */
     fun fire(id: String) {
         val item = synchronized(lock) {
-            _items.value.firstOrNull { it.id == id }?.also { _items.value = _items.value - it; save() }
+            _items.value.firstOrNull { it.id == id }?.also { fired += id; _items.value = _items.value - it; save() }
         } ?: return
         disarm(item)
         val late = System.currentTimeMillis() - item.fireAt
@@ -195,6 +235,10 @@ class TimerManager(
             TLog.e(TAG, "ring", t)
         } finally {
             _ringing.value = null
+            // the ring is over here (stopped or timed out): over everywhere
+            val at = System.currentTimeMillis()
+            synchronized(lock) { gone[item.id] = maxOf(gone[item.id] ?: 0L, at); save() }
+            send(emptyList(), mapOf(item.id to at))
             runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
             runCatching { if (wake?.isHeld == true) wake.release() }
             TLog.i(TAG, "ring of ${item.id} ended")
@@ -268,7 +312,12 @@ class TimerManager(
 
     private fun load(): List<TimerItem> = runCatching {
         if (!file.isFile) return emptyList()
-        val a = JSONArray(file.readText())
+        val raw = file.readText().trim()
+        // 0.3.30 format {items, gone}; before: a plain array of items
+        val a = if (raw.startsWith("[")) JSONArray(raw) else JSONObject(raw).let { o ->
+            o.optJSONObject("gone")?.let { g -> g.keys().forEach { k -> gone[k] = g.getLong(k) } }
+            o.optJSONArray("items") ?: JSONArray()
+        }
         (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             TimerItem(o.getString("id"), o.getString("kind"), o.optString("label"), o.getLong("fireAt"), o.optLong("durationMs"), o.optLong("createdAt"))
@@ -281,9 +330,12 @@ class TimerManager(
             a.put(JSONObject().put("id", it.id).put("kind", it.kind).put("label", it.label).put("fireAt", it.fireAt)
                 .put("durationMs", it.durationMs).put("createdAt", it.createdAt))
         }
+        val now = System.currentTimeMillis()
+        gone.entries.removeAll { now - it.value > 2 * 24 * 3_600_000L }
+        val g = JSONObject().apply { gone.forEach { (k, v) -> put(k, v) } }
         runCatching {
             val tmp = File(file.path + ".tmp")
-            tmp.writeText(a.toString())
+            tmp.writeText(JSONObject().put("items", a).put("gone", g).toString())
             if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
         }.onFailure { TLog.w(TAG, "save: ${it.message}") }
     }
