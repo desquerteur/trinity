@@ -601,7 +601,7 @@ class ClusterNode(
         when (m) {
             is Msg.ClusterState -> {
                 lastCoordinatorContact = now()
-                if (m.term >= term) { term = m.term; coordinatorId = m.coordinatorId }
+                if (m.term >= term && !isCoordinator) { term = m.term; coordinatorId = m.coordinatorId }
                 members.clear(); m.members.forEach { members[it.deviceId] = it }
                 if (m.system.version > store.current.system.version) store.update { it.copy(system = m.system) }
                 store.update { c -> c.copy(term = term, knownMembers = m.members.map { KnownMember(it.deviceId, it.name, it.status.addresses, it.port) }) }
@@ -929,7 +929,7 @@ class ClusterNode(
         val list = (members.values.filter { it.deviceId != me.deviceId } + me.copy(online = true, lastSeen = now())).sortedBy { it.name }
         _view.value = _view.value.copy(
             paired = paired, systemName = c.systemName, isCoordinator = isCoordinator,
-            coordinatorId = coordinatorId, term = term, connected = isCoordinator || upstream != null, members = list,
+            coordinatorId = if (isCoordinator) me.deviceId else coordinatorId, term = term, connected = isCoordinator || upstream != null, members = list,
         )
     }
 

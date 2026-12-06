@@ -90,7 +90,7 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <h3>Open Trinity on your network</h3>
   <div class="url" id="ovLocal"></div>
   <div class="small" id="ovWeb"></div>
-  <p class="dim small">trinity.local always points at the current coordinator, even when another phone takes over. The numeric address belongs to this phone.</p>
+  <p class="dim small">Every Trinity phone serves this same page with the same shared settings, so any phone's address works. trinity.local follows the current coordinator.</p>
   <div class="small dim" id="ovCluster"></div>
  </div>
  <div class="grid" id="ovMembers"></div>
@@ -362,8 +362,8 @@ function memberCard(m,c,selfId){
 }
 function renderOverview(d,c){
  const lu=safeUrl(d.localName),wu=safeUrl(d.webUrl);
- setHTML($('#ovLocal'),lu?'<a href="'+esc(lu)+'">'+esc(lu)+'</a>':'trinity.local not available');
- setHTML($('#ovWeb'),'This phone: '+(wu?'<a href="'+esc(wu)+'">'+esc(wu)+'</a>':'–')+((d.addresses||[]).length?' <span class="dim">('+esc(d.addresses.join(', '))+')</span>':''));
+ setHTML($('#ovLocal'),wu?'<a href="'+esc(wu)+'">'+esc(wu)+'</a>':'–');
+ setHTML($('#ovWeb'),lu?'On a PC, Mac or iPhone also: <a href="'+esc(lu)+'">'+esc(lu)+'</a> <span class="dim">(Android can\'t open .local names)</span>':'');
  $('#ovCluster').textContent=c.paired?('System "'+(c.systemName||'')+'" · term '+(c.term??'–')+(c.lastEvent?' · '+c.lastEvent:'')):'This phone is not paired into a system yet. Pair phones in the Trinity app.';
  const ms=(c.members||[]).slice().sort((a,b)=>(b.online-a.online)||String(a.name).localeCompare(b.name));
  setHTML($('#ovMembers'),ms.length?ms.map(m=>memberCard(m,c,d.deviceId)).join(''):'<div class="card dim">No devices reported yet.</div>');

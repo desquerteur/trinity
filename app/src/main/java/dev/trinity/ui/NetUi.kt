@@ -40,11 +40,20 @@ fun WebAddressCard(showQr: Boolean = true) {
     val (ip, local) = rt.web.urls()
     Section("Web interface") {
         if (!net.lan) Text("Not connected to Wi-Fi – the web interface is reachable once this phone is in your network.", color = Color(0xFFFF6B6B), fontSize = 13.sp)
+        val ctx = androidx.compose.ui.platform.LocalContext.current
         Text(ip, color = Color.White, fontSize = 20.sp)
-        if (view.isCoordinator) Text(local, color = Accent, fontSize = 16.sp)
+        Row {
+            Text("Open in browser", color = Accent, fontSize = 14.sp, modifier = Modifier.clickable {
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(ip)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }.padding(end = 20.dp, top = 6.dp, bottom = 6.dp))
+            Text("Copy", color = Accent, fontSize = 14.sp, modifier = Modifier.clickable {
+                val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Trinity", ip))
+            }.padding(vertical = 6.dp))
+        }
         Hint(
-            if (view.isCoordinator) "$local always points to the device that currently leads your system (works on Windows, macOS, iOS and newer Android). The address above reaches this phone directly."
-            else "$local is answered by the coordinator; this address reaches this phone directly."
+            "Open this address on any phone, tablet or PC in the same Wi-Fi – every Trinity phone serves the same settings. " +
+                "On a PC, Mac or iPhone ${local.removePrefix("http://").trimEnd('/')} also works; Android phones can't open .local names."
         )
         if (showQr) {
             val qr = remember(ip) { qrBitmap(ip, 480) }
