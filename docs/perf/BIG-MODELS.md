@@ -210,4 +210,34 @@ aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223.
 The [original weights](https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/LICENSE)
 and the conversion repo are Apache-2.0. The local benchmark copy matches
 the published SHA-256. The pinned native source supports
-the qwen35 architecture; neither phone has yet passed this artifact.
+the qwen35 architecture. The A51 spot check is below; A05s remains untested.
+
+### A51 1.5B vs 2B spot check · Trinity 0.3.36
+
+Single compute, default KV profile, 4,096 context, four threads, one slot;
+battery temperature was 29.3 °C at each sample. Three direct llama-server
+requests per model over a temporary USB forward: the same neutral Austria
+prompt, 40 generated tokens, temperature 0, seed 123, request prompt caching
+disabled. No speech recognition, speech synthesis, or conversation history.
+
+| Model (both Q4_K_M) | Decode (tok/s) | Median decode | Median prefill | Median request wall time | Process PSS after 3 requests |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen2.5 1.5B Instruct | 7.06 / 6.70 / 6.56 | 6.70 tok/s | 3.57 s | 9.53 s | 1,154.5 MiB |
+| Qwen3.5 2B | 4.92 / 4.83 / 4.86 | 4.86 tok/s | 2.40 s | 10.50 s | 1,420.4 MiB |
+
+The 2B became ready 8.95 s after selection. Each response had non-empty
+answer text and no separate reasoning output or opening thinking tag. Its
+median decode was 27% slower and its post-run PSS was about 266 MiB higher.
+The cached-on-disk 2B was loaded once; this is not a repeated startup or
+sustained-memory test. The original system model selection was restored;
+the phone was again ready with the 1.5B single-phone fallback. No matching
+app/native crash entry appeared during the check.
+
+On this A51 spot check, the largest tested model above **5 tok/s** remains
+the **1.5B**; the **2B** is the largest verified above **2 tok/s**. Neither
+is a device limit. The 2B stays opt-in. Repeat with longer German prompts,
+thermal soak and memory-pressure checks before changing defaults. These
+are text inference timings, not voice-response latency. A05s and split
+compute were not tested.
+
+Raw local results: build/a51-2b-v0.3.36.json.
