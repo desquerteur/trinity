@@ -38,6 +38,10 @@ data class DeviceStatus(
     val activeRequests: Int = 0,
     val draining: Boolean = false,
     val addresses: List<String> = emptyList(),
+    /** Port of this phone's RPC worker for combined compute; 0 = not running. */
+    val rpcPort: Int = 0,
+    /** RPC workers the model on this phone is split across (combined compute head); empty = alone. */
+    val rpcPeers: List<String> = emptyList(),
     /** Installed Trinity build; peers with an older build offer to update from this device. */
     val appVersionCode: Int = 0,
     val appVersionName: String = "",

@@ -45,6 +45,8 @@ data class SystemConfig(
     val sharedSeeded: Boolean = false,
     /** Optional SearXNG instance for web research (JSON API); empty = DuckDuckGo, no key needed. */
     val searchUrl: String = "",
+    /** "single": each docked phone runs its own copy of the model; "combined": all phones compute one model together (llama.cpp RPC). */
+    val computeMode: String = "single",
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =

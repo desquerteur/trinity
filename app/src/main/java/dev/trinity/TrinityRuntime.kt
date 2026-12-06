@@ -1,4 +1,4 @@
-package dev.trinity
+﻿package dev.trinity
 
 import android.content.Context
 import dev.trinity.cluster.ClusterNode
@@ -49,6 +49,7 @@ class TrinityRuntime(val context: Context) {
     val conversation = ConversationStore(context)
     val discovery = Discovery(context)
     val llama = LlamaRuntime(context, scope)
+    val rpc = dev.trinity.intelligence.RpcWorker(context, scope)
     val stt = WhisperStt(context, scope)
     val androidStt = dev.trinity.voice.AndroidStt(context)
     /** True when the active speech recognizer can take an utterance now. */
@@ -124,6 +125,8 @@ class TrinityRuntime(val context: Context) {
                 sttReady = sttReadyNow(), ttsReady = tts.ready,
                 tokensPerSecond = brain.lastTokensPerSecond, activeRequests = brain.active.get(), draining = draining,
                 addresses = DeviceProbe.ipv4Addresses(),
+                rpcPort = if (rpc.running) dev.trinity.intelligence.RpcWorker.PORT else 0,
+                rpcPeers = ls.rpc,
                 appVersionCode = updates.versionCode, appVersionName = updates.versionName,
                 apkSha256 = updates.ownApkSha256, apkSize = updates.ownApkSize,
             ),
@@ -207,11 +210,38 @@ class TrinityRuntime(val context: Context) {
         }
         // inference: start the model when this device is an inference worker, drain and stop it when not
         val llmSpec = ModelCatalog.byId(sys.llmModelId)
-        if (Role.INFERENCE_WORKER in roles && c.inference != "external" && llmSpec != null) {
+        val view = cluster.view.value
+        val combined = sys.computeMode == "combined" && view.paired && view.connected &&
+            Role.INFERENCE_WORKER in roles && c.inference != "external" && rpc.available()
+        if (!combined && rpc.running) rpc.stop()
+        if (combined && llmSpec != null) {
+            // combined compute: every docked phone lends its RAM/CPU through an RPC worker; only the
+            // coordinator runs llama-server and splits the one model across all workers (itself included)
+            draining = false
+            rpc.ensureRunning()
+            if (view.isCoordinator) {
+                if (!ModelCatalog.isInstalled(context, llmSpec)) { downloader.ensure(llmSpec); return }
+                val workers = rpcWorkers()
+                val ls = llama.state.value
+                if (!ls.loading && (!ls.ready || ls.modelId != llmSpec.id || ls.rpc != workers)) {
+                    TLog.i("Compute", "combined compute across ${workers.size} workers: ${workers.joinToString()}")
+                    val ok = llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec), rpc = workers)
+                    if (!ok) {
+                        TLog.w("Compute", "combined start failed; falling back to this phone alone")
+                        llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec))
+                    }
+                    cluster.nudge()
+                }
+            } else if (llama.state.value.ready || llama.state.value.loading) {
+                // free this phone's RAM for its share of the layers; answers come from the coordinator
+                llama.stop(); TLog.i("Compute", "own model unloaded: computing as part of the combined model"); cluster.nudge()
+            }
+        } else if (Role.INFERENCE_WORKER in roles && c.inference != "external" && llmSpec != null) {
             draining = false
             if (ModelCatalog.isInstalled(context, llmSpec)) {
-                if (!llama.state.value.ready || llama.state.value.modelId != llmSpec.id) {
-                    if (!llama.state.value.loading) { llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec)); cluster.nudge() }
+                val ls = llama.state.value
+                if (!ls.ready || ls.modelId != llmSpec.id || ls.rpc.isNotEmpty()) {
+                    if (!ls.loading) { llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec)); cluster.nudge() }
                 }
             } else downloader.ensure(llmSpec)
         } else if ((llama.state.value.ready || llama.state.value.loading) && System.currentTimeMillis() > onDemandUntil) {
@@ -220,6 +250,21 @@ class TrinityRuntime(val context: Context) {
             llama.stop(); TLog.i("Portable", "local model unloaded to save battery")
             cluster.nudge()
         }
+    }
+
+    /**
+     * RPC workers for the combined model: this phone's own worker plus every online docked member
+     * whose worker answers, sorted so the list (and with it the running model) stays stable.
+     */
+    private fun rpcWorkers(): List<String> {
+        val me = store.current.deviceId
+        val others = cluster.view.value.members
+            .filter { it.deviceId != me && it.online && it.status.rpcPort > 0 && !it.status.draining && Role.INFERENCE_WORKER in it.roles }
+            .mapNotNull { m -> m.status.addresses.firstOrNull { dev.trinity.intelligence.RpcWorker.reachable(it, m.status.rpcPort) }?.let { "$it:${m.status.rpcPort}" } }
+            .sorted()
+        val self = if (rpc.running && dev.trinity.intelligence.RpcWorker.reachable("127.0.0.1")) listOf("127.0.0.1:${dev.trinity.intelligence.RpcWorker.PORT}") else emptyList()
+        // one worker alone is just this phone with extra overhead: split only across two or more
+        return (self + others).takeIf { it.size >= 2 } ?: emptyList()
     }
 
     /** Loads the local model on demand (standalone fallback, e.g. carried out of the house). */
@@ -238,6 +283,7 @@ class TrinityRuntime(val context: Context) {
         power.stop()
         stt.stop()
         scope.launch { llama.stop() }
+        rpc.stop()
         started = false
     }
 }

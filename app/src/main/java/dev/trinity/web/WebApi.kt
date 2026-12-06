@@ -57,6 +57,7 @@ class WebApi(private val rt: TrinityRuntime) {
                         sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
                         sttEngine = b.optString("sttEngine", s.sttEngine).takeIf { it in setOf("android", "whisper") } ?: s.sttEngine,
                         memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
+                        computeMode = b.optString("computeMode", s.computeMode).takeIf { it in setOf("single", "combined") } ?: s.computeMode,
                         searchUrl = b.optString("searchUrl", s.searchUrl).trim().takeIf { it.isEmpty() || it.startsWith("http") } ?: s.searchUrl,
                     ).let { sharedFrom(b, it) }
                 }
@@ -261,7 +262,7 @@ class WebApi(private val rt: TrinityRuntime) {
             })
             .put("system", JSONObject().put("version", s.version).put("assistantName", s.assistantName).put("personality", s.personality)
                 .put("language", s.language).put("voiceId", s.voiceId).put("wakeWord", s.wakeWord).put("llmModelId", s.llmModelId)
-                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds).put("eyeColor", String.format("#%06X", s.eyeColor and 0xFFFFFF)).put("eyeShape", s.eyeShape).put("animationSpeed", s.animationSpeed.toDouble()).put("standby", s.standby).put("standbyAfterSeconds", s.standbyAfterSeconds).put("nightMode", s.nightMode).put("updateChannel", s.updateChannel).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs)
+                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds).put("eyeColor", String.format("#%06X", s.eyeColor and 0xFFFFFF)).put("eyeShape", s.eyeShape).put("animationSpeed", s.animationSpeed.toDouble()).put("standby", s.standby).put("standbyAfterSeconds", s.standbyAfterSeconds).put("nightMode", s.nightMode).put("updateChannel", s.updateChannel).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs).put("computeMode", s.computeMode)
                 .put("pinSet", s.webPinHash.isNotEmpty()))
             .put("cluster", JSONObject().put("paired", v.paired).put("systemName", v.systemName).put("term", v.term)
                 .put("coordinatorId", v.coordinatorId ?: "").put("connected", v.connected).put("lastEvent", v.lastEvent)
@@ -276,7 +277,8 @@ class WebApi(private val rt: TrinityRuntime) {
                                 .put("batteryPercent", st.batteryPercent).put("charging", st.charging).put("temperatureC", st.temperatureC.toDouble())
                                 .put("llmModel", st.llmModel).put("llmReady", st.llmReady).put("sttReady", st.sttReady).put("ttsReady", st.ttsReady)
                                 .put("tokensPerSecond", st.tokensPerSecond.toDouble()).put("activeRequests", st.activeRequests).put("draining", st.draining)
-                                .put("addresses", JSONArray(st.addresses)).put("appVersionName", st.appVersionName)))
+                                .put("addresses", JSONArray(st.addresses)).put("appVersionName", st.appVersionName)
+                                .put("rpcPort", st.rpcPort).put("rpcPeers", JSONArray(st.rpcPeers))))
                     }
                 }))
             .put("models", JSONArray().apply {
