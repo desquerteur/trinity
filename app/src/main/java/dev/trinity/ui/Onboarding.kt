@@ -221,6 +221,7 @@ private fun PermissionsStep(onBack: () -> Unit, busy: Boolean, error: String?, o
                 }
             }
         }
+        DeviceControlSection(inSetup = true)
         if (!asked) PrimaryButton("Grant microphone & notifications") { launcher.launch(perms) }
         else {
             if (busy) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(); Text("  Setting up…", color = Color.White) }

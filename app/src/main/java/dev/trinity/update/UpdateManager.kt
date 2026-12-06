@@ -69,6 +69,8 @@ class UpdateManager(
     private var githubOffer: UpdateOffer? = null
     private var job: Job? = null
     private var loop: Job? = null
+    /** versionCode a silent (device-owner) install was already tried for, so a failure does not loop. */
+    @Volatile private var autoTried = 0
 
     fun ownApk(): File = File(context.applicationInfo.sourceDir)
 
@@ -117,6 +119,12 @@ class UpdateManager(
             offer != null -> if (cur.offer != offer || cur.phase != "available") {
                 if (cur.offer?.versionCode != offer.versionCode) TLog.i(TAG, "update ${offer.versionName} (${offer.versionCode}) available from ${offer.source.javaClass.simpleName}")
                 _state.update { it.copy(phase = "available", offer = offer, message = "") }
+                // device owner: Android installs without asking, so dedicated phones update themselves
+                if (dev.trinity.admin.DeviceControl.isOwner(context) && autoTried != offer.versionCode) {
+                    autoTried = offer.versionCode
+                    TLog.i(TAG, "device owner: installing ${offer.versionName} silently")
+                    downloadAndInstall()
+                }
             }
             !quiet || cur.phase == "checking" -> _state.update { it.copy(phase = "uptodate", offer = null, message = "Trinity $versionName is the newest version.") }
         }
@@ -142,7 +150,8 @@ class UpdateManager(
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.IO) {
             try {
-                if (!context.packageManager.canRequestPackageInstalls()) {
+                val owner = dev.trinity.admin.DeviceControl.isOwner(context)
+                if (!owner && !context.packageManager.canRequestPackageInstalls()) {
                     _state.update { it.copy(phase = "needs_permission", message = "Allow Trinity to install updates, then tap Install again.") }
                     openInstallPermission()
                     return@launch
@@ -153,7 +162,7 @@ class UpdateManager(
                 }
                 _state.update { it.copy(phase = "verifying", fraction = 1f) }
                 verify(offer, file)
-                _state.update { it.copy(phase = "installing", message = "Confirm the update in the Android dialog.") }
+                _state.update { it.copy(phase = "installing", message = if (owner) "Installing silently (device owner)…" else "Confirm the update in the Android dialog.") }
                 install(file)
             } catch (t: Throwable) {
                 TLog.e(TAG, "update failed", t)
@@ -336,6 +345,10 @@ class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         TLog.i("Update", "package replaced – now ${BuildConfig.VERSION_NAME}, restarting the node")
-        if (TrinityApp.runtime.store.current.onboarded) TrinityService.start(context)
+        if (TrinityApp.runtime.store.current.onboarded) {
+            TrinityService.start(context)
+            // as device owner (silent update) bring the face back too, so the wake word keeps its microphone
+            if (dev.trinity.admin.DeviceControl.isOwner(context)) dev.trinity.admin.DeviceControl.openAfterBoot(context)
+        }
     }
 }

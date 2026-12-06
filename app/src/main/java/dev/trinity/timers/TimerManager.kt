@@ -325,6 +325,11 @@ class BootReceiver : BroadcastReceiver() {
         val rt = TrinityApp.runtime
         TLog.i("Timer", "boot completed")
         rt.timers.rearm()
-        if (rt.store.current.onboarded) runCatching { TrinityService.start(context) }.onFailure { TLog.w("Timer", "service start after boot: ${it.message}") }
+        if (rt.store.current.onboarded) {
+            runCatching { TrinityService.start(context) }.onFailure { TLog.w("Timer", "service start after boot: ${it.message}") }
+            // Android 14+ gives the microphone only to a service started while Trinity is visible
+            dev.trinity.admin.DeviceControl.applyOwnerPolicies(context)
+            dev.trinity.admin.DeviceControl.openAfterBoot(context)
+        }
     }
 }

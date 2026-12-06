@@ -90,8 +90,11 @@ class WebApi(private val rt: TrinityRuntime) {
                         muted = if (b.has("muted")) b.getBoolean("muted") else c.muted,
                         wakeSensitivity = if (b.has("wakeSensitivity")) b.getDouble("wakeSensitivity").toFloat().coerceIn(-0.2f, 0.2f) else c.wakeSensitivity,
                         remoteHosts = b.optJSONArray("remoteHosts")?.let { a -> (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() } } ?: c.remoteHosts,
+                        keepScreenOn = if (b.has("keepScreenOn")) b.getBoolean("keepScreenOn") else c.keepScreenOn,
+                        kiosk = if (b.has("kiosk")) b.getBoolean("kiosk").also { require(!it || dev.trinity.admin.DeviceControl.isOwner(rt.context)) { "Kiosk mode needs Trinity as device owner on this phone" } } else c.kiosk,
                     )
                 }
+                if (b.has("keepScreenOn")) dev.trinity.admin.DeviceControl.applyStayOn(rt.context)
                 // speaking rate, follow-up and update channel are shared by all devices since 0.3.4
                 if (b.has("speechRate") || b.has("followUpSeconds") || b.has("updateChannel")) rt.cluster.updateSystemConfig { s -> sharedFrom(b, s) }
                 rt.cluster.nudge()
@@ -340,6 +343,7 @@ class WebApi(private val rt: TrinityRuntime) {
                 .put("remoteHosts", JSONArray(c.remoteHosts)).put("updateChannel", s.updateChannel).put("room", c.room).put("deviceName", c.deviceName))
             .put("update", JSONObject().put("current", rt.updates.versionName).put("phase", upd.phase).put("message", upd.message)
                 .put("offer", upd.offer?.let { JSONObject().put("versionName", it.versionName).put("notes", it.notes) } ?: JSONObject.NULL))
+            .put("admin", dev.trinity.admin.DeviceControl.status(rt.context).put("keepScreenOn", c.keepScreenOn))
             .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", "").put("wifiBand", net.wifiBand))
             .also { o -> timersJson().let { t -> o.put("timers", t.get("timers")).put("ringing", t.get("ringing")) } }
     }

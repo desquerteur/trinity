@@ -17,6 +17,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.trinity.TrinityApp
+import dev.trinity.admin.DeviceControl
 import dev.trinity.service.TrinityService
 
 /**
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val rt = TrinityApp.runtime
+        DeviceControl.applyOwnerPolicies(this)
         if (rt.store.current.onboarded) TrinityService.start(this)
         rt.updates.start() // also before onboarding, so a fresh install can update itself
         setContent {
@@ -40,6 +42,16 @@ class MainActivity : ComponentActivity() {
                         "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                         else -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
                     }
+                }
+                LaunchedEffect(cfg.keepScreenOn) { DeviceControl.applyStayOn(this@MainActivity) }
+                // kiosk (device owner): pin Trinity; leaving it again from Settings or the web UI unpins
+                LaunchedEffect(cfg.kiosk, cfg.onboarded) {
+                    val am = getSystemService(android.app.ActivityManager::class.java)
+                    val pinned = am.lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE
+                    runCatching {
+                        if (cfg.kiosk && cfg.onboarded && DeviceControl.kioskPermitted(this@MainActivity)) { if (!pinned) startLockTask() }
+                        else if (pinned) stopLockTask()
+                    }.onFailure { dev.trinity.core.TLog.w("Admin", "kiosk: ${it.message}") }
                 }
                 LaunchedEffect(cfg.keepScreenOn, screen) {
                     if (cfg.keepScreenOn && screen == "home") window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

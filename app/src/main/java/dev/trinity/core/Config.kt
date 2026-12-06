@@ -95,6 +95,8 @@ data class DeviceConfig(
     val standbyAfterSeconds: Int = 90,
     val nightMode: Boolean = true,
     val keepScreenOn: Boolean = true,
+    /** Kiosk (lock task): Trinity stays pinned on screen. Needs device owner; per device. */
+    val kiosk: Boolean = false,
     /** Extra coordinator addresses (host:port), e.g. Tailscale IPs, tried when mDNS finds nothing. */
     val remoteHosts: List<String> = emptyList(),
     /** Update channel: "prerelease" (default while Trinity is 0.x) or "stable". */

@@ -180,6 +180,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             SwitchRow("Night mode (22–7 h dimmer)", sys.nightMode) { v -> setSys { it.copy(nightMode = v) } }
             SwitchRow("Keep screen on", cfg.keepScreenOn, "Recommended on a charger. Off: Android turns the display off; Trinity keeps listening.") { v -> set { it.copy(keepScreenOn = v) } }
         }
+        DeviceControlSection()
         Section("Memory") {
             SwitchRow("Shared conversation memory", sys.memoryEnabled, "Recent conversation is shared between your devices so you can continue on another phone.") { v -> setSys { it.copy(memoryEnabled = v) } }
             SecondaryButton("Delete conversation history on this device") { rt.conversation.clear() }

@@ -224,6 +224,12 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
   <div class="small jOthers"></div>
  </form>
+ <div class="card">
+  <h3>Device control: <span class="jDevName"></span></h3>
+  <dl id="admInfo"></dl>
+  <div class="row"><button type="button" class="sec" data-act="stayon" id="admStay"></button><button type="button" class="sec" data-act="kiosk" id="admKiosk"></button></div>
+  <p class="small dim" id="admHint"></p>
+ </div>
  <form class="card" id="pinF">
   <h3>Web PIN</h3>
   <p class="dim small">Protects this web interface on all devices. <span id="pinState"></span></p>
@@ -399,7 +405,7 @@ function renderTimers(){
 function tickTimers(){
  if(!S)return;const age=Date.now()-(S._at||Date.now());
  (S.timers||[]).forEach(t=>{const e=document.querySelector('.tmW[data-id="'+t.id+'"]');if(!e)return;const left=t.remainingMs-age;
-  e.textContent=t.kind==='timer'?fmtLeft(left):new Date(Date.now()+left).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})});
+  e.textContent=t.kind==='timer'?fmtLeft(left):new Date(t.fireAt).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})});
 }
 setInterval(()=>{if(!document.hidden)tickTimers()},1000);
 $('#tmList').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
@@ -470,6 +476,13 @@ function renderDevice(d,sy){
  if(canFill(f)){fill(f,ds);f.elements.remoteHosts.value=(ds.remoteHosts||[]).join(', ');extToggle()}
  f.elements.externalApiKey.placeholder=ds.hasExternalKey?'Key stored – leave empty to keep':'Optional';
  $('#dNet').textContent=(n.online?'Online':'Offline')+(n.wifi?' · Wi-Fi'+(n.ssid?' "'+n.ssid+'"':''):' · no Wi-Fi')+' · ID '+(d.deviceId||'?')+' · v'+(d.versionName||'?')+' ('+(d.versionCode??'?')+')';
+ const a=S.admin||{},yn=v=>v?'yes':'no';
+ setHTML($('#admInfo'),'<dt>Device admin</dt><dd>'+yn(a.admin)+'</dd><dt>Device owner</dt><dd>'+yn(a.owner)+'</dd><dt>Opens after restart</dt><dd>'+yn(a.startsAfterBoot)+'</dd><dt>Kiosk</dt><dd>'+(a.kiosk?'on':'off')+'</dd><dt>Screen stays on</dt><dd>'+yn(a.keepScreenOn)+'</dd>');
+ $('#admStay').textContent=a.keepScreenOn?'Let the screen turn off':'Keep the screen on';
+ $('#admKiosk').textContent=a.kiosk?'Leave kiosk mode':'Kiosk mode';
+ $('#admKiosk').disabled=!a.owner&&!a.kiosk;
+ $('#admHint').textContent=a.owner?'Device owner: permissions are granted automatically, updates install silently, Trinity opens itself after a restart.':
+  'Kiosk, silent updates and auto-permissions need device owner. On a phone without accounts run once: '+(a.ownerCommand||'');
  $('#pinState').textContent=sy.pinSet?'A PIN is set.':'No PIN is set – anyone on your network can change settings.';
 }
 function renderUpdate(){
@@ -518,6 +531,8 @@ document.addEventListener('click',async e=>{
  if(a==='ucheck')return act(()=>api('/api/update/check',{}),'Checking for updates…');
  if(a==='uinstall')return act(()=>api('/api/update/install',{}),'Download started – confirm the install on the phone');
  if(a==='log')return loadLog();
+ if(a==='kiosk'){const on=!(S.admin||{}).kiosk;return act(()=>api('/api/device',{kiosk:on}),on?'Kiosk mode on':'Kiosk mode off')}
+ if(a==='stayon'){const on=!(S.admin||{}).keepScreenOn;return act(()=>api('/api/device',{keepScreenOn:on}),on?'Screen stays on':'Screen may turn off')}
 });
 
 function upload(){
