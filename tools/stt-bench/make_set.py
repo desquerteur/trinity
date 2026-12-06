@@ -25,7 +25,8 @@ VARIANTS = {
     "slow": "atempo=0.75",
     "far": "lowpass=f=2800,aecho=0.8:0.7:60|120:0.35|0.2,volume=-12dB",
 }
-NOISE_VARIANT = "noise"  # clean voice + pink noise at about 8 dB SNR
+VARIANTS["whisper"] = "volume=-36dB"
+NOISES = {"noise20": 0.06, "noise5": 0.35, "noise0": 0.65}  # clean voice + pink noise, name = approx. SNR in dB
 
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 
@@ -58,11 +59,13 @@ def main(out: str) -> None:
             f = f"p{i}_{v}.wav"
             ff(["-i", base, "-af", flt, "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", os.path.join(out, f)])
             items.append({"file": f, "variant": v, "expected": text})
-        f = f"p{i}_{NOISE_VARIANT}.wav"
-        ff(["-i", base, "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.06:sample_rate=16000",
-            "-filter_complex", "[0][1]amix=inputs=2:duration=first:normalize=0", "-ac", "1", "-ar", "16000",
-            "-sample_fmt", "s16", os.path.join(out, f)])
-        items.append({"file": f, "variant": NOISE_VARIANT, "expected": text})
+        # pink noise; measured speech RMS ~2900: amplitude 0.06 ~ 20 dB SNR, 0.35 ~ 5 dB, 0.65 ~ 0 dB
+        for v, amp in NOISES.items():
+            f = f"p{i}_{v}.wav"
+            ff(["-i", base, "-f", "lavfi", "-i", f"anoisesrc=color=pink:amplitude={amp}:sample_rate=16000",
+                "-filter_complex", "[0][1]amix=inputs=2:duration=first:normalize=0", "-ac", "1", "-ar", "16000",
+                "-sample_fmt", "s16", os.path.join(out, f)])
+            items.append({"file": f, "variant": v, "expected": text})
         os.remove(raw)
         os.remove(base)
     with open(os.path.join(out, "set.json"), "w", encoding="utf-8") as fh:

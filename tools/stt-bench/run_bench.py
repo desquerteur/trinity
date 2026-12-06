@@ -26,6 +26,9 @@ def wer(ref, hyp):
 
 def main(set_dir, base, lang="de", out=None):
     items = json.load(open(os.path.join(set_dir, "set.json"), encoding="utf-8"))
+    only = [v for v in os.environ.get("VARIANTS", "").split(",") if v]  # e.g. VARIANTS=noise5,noise0
+    if only:
+        items = [it for it in items if it["variant"] in only]
     results = []
     for it in items:
         data = open(os.path.join(set_dir, it["file"]), "rb").read()
