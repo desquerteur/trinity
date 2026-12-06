@@ -207,6 +207,24 @@ class WebApi(private val rt: TrinityRuntime) {
         }
         post("/api/timers/stop") { guarded { ok(timersJson().put("stopped", rt.timers.stopRinging())) } }
 
+        // test path: a WAV (16-bit PCM) through the real system recognizer instead of the microphone (Android 13+)
+        post("/api/debug/stt") {
+            guarded {
+                val lang = call.request.queryParameters["lang"].orEmpty().ifBlank { rt.store.current.system.language }
+                val wav = withContext(Dispatchers.IO) { call.receiveChannel().toInputStream().use { it.readBytes() } }
+                require(wav.size <= 8 * 1024 * 1024) { "WAV larger than 8 MB" }
+                val (r, ms) = withContext(Dispatchers.IO) { rt.androidStt.recognizeWav(wav, lang) }
+                val o = JSONObject().put("ms", ms).put("lang", lang)
+                when (r) {
+                    is dev.trinity.voice.AndroidStt.Result.Text -> o.put("text", r.text)
+                    is dev.trinity.voice.AndroidStt.Result.NoSpeech -> o.put("text", "").put("noSpeech", true)
+                    is dev.trinity.voice.AndroidStt.Result.Failed -> o.put("text", "").put("error", r.error)
+                }
+                TLog.i("Web", "debug stt ($lang, ${wav.size / 1024} KB): \"${o.optString("text")}\" in $ms ms")
+                ok(o)
+            }
+        }
+
         post("/api/update/check") { guarded { rt.updates.check(manual = true); ok(JSONObject()) } }
         post("/api/update/install") { guarded { rt.updates.downloadAndInstall(); ok(JSONObject()) } }
     }

@@ -2,6 +2,9 @@ package dev.trinity.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -65,9 +68,10 @@ class AndroidStt(private val context: Context) {
         cancelled: () -> Boolean = { false },
         onPartial: (String) -> Unit = {},
         onLevel: (Float) -> Unit = {},
+        audio: AudioInput? = null,
     ): Result {
         val s = Session()
-        main.post { begin(s, language, onPartial, onLevel) }
+        main.post { begin(s, language, onPartial, onLevel, audio) }
 
         // our own end-of-speech: level low + no new words for silenceMs; plus timeouts
         val start = System.currentTimeMillis()
@@ -78,6 +82,8 @@ class AndroidStt(private val context: Context) {
                 val quiet = now - s.lastLoudAt > silenceMs
                 when {
                     cancelled() -> { cancel(s); s.finish(Result.NoSpeech) }
+                    // recorded audio: the recognizer ends by itself when the stream closes
+                    audio != null -> Unit
                     s.words.isBlank() -> if (now - start > noSpeechTimeoutMs && quiet) { cancel(s); s.finish(Result.NoSpeech) }
                     !stopRequested && now - s.lastWordAt > silenceMs && quiet -> {
                         stopRequested = true
@@ -98,7 +104,7 @@ class AndroidStt(private val context: Context) {
 
     private fun cancel(s: Session) { main.post { runCatching { s.recognizer?.cancel() } } }
 
-    private fun begin(s: Session, language: String, onPartial: (String) -> Unit, onLevel: (Float) -> Unit) {
+    private fun begin(s: Session, language: String, onPartial: (String) -> Unit, onLevel: (Float) -> Unit, audio: AudioInput?) {
         if (s.finished) return
         try {
             val sr = SpeechRecognizer.createSpeechRecognizer(context)
@@ -145,10 +151,80 @@ class AndroidStt(private val context: Context) {
                 intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, it)
                 intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, it)
             }
+            if (audio != null) {
+                require(Build.VERSION.SDK_INT >= 33) { "recorded audio input needs Android 13+" }
+                intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audio.fd)
+                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, audio.sampleRate)
+                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, audio.channels)
+            }
             sr.startListening(intent)
+            audio?.onStarted?.invoke()
         } catch (t: Throwable) {
             TLog.w(TAG, "start failed", t)
             s.finish(Result.Failed(-1))
+        }
+    }
+
+    /** Recorded 16-bit PCM fed to the recognizer instead of the microphone (test path, Android 13+). */
+    class AudioInput(val fd: ParcelFileDescriptor, val sampleRate: Int, val channels: Int, val onStarted: () -> Unit)
+
+    /**
+     * Recognizes a WAV (16-bit PCM) with the system recognizer, through the same [listen] as live speech.
+     * The PCM is streamed through a pipe at about real-time pace, as a microphone would deliver it.
+     */
+    fun recognizeWav(wav: ByteArray, language: String): Pair<Result, Long> {
+        val w = Wav.parse(wav)
+        val (read, write) = ParcelFileDescriptor.createPipe()
+        val writer = Thread {
+            runCatching {
+                ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
+                    val bytesPerSec = w.sampleRate * w.channels * 2
+                    val chunk = bytesPerSec / 10 // 100 ms
+                    var i = w.dataStart
+                    while (i < w.dataEnd) {
+                        val n = minOf(chunk, w.dataEnd - i)
+                        out.write(wav, i, n); out.flush()
+                        i += n
+                        Thread.sleep(100)
+                    }
+                    // a little silence so the recognizer sees the end of the utterance
+                    val pad = ByteArray(chunk)
+                    repeat(10) { out.write(pad); out.flush(); Thread.sleep(100) }
+                }
+            }.onFailure { TLog.w(TAG, "wav writer: ${it.message}") }
+        }
+        val started = System.currentTimeMillis()
+        val r = try {
+            listen(language, noSpeechTimeoutMs = 30_000, maxMs = 60_000,
+                audio = AudioInput(read, w.sampleRate, w.channels) { writer.start() })
+        } finally {
+            runCatching { read.close() }
+            if (!writer.isAlive && writer.state == Thread.State.NEW) runCatching { write.close() }
+        }
+        return r to (System.currentTimeMillis() - started)
+    }
+
+    /** Minimal WAV reader: 16-bit PCM only. */
+    class Wav(val sampleRate: Int, val channels: Int, val dataStart: Int, val dataEnd: Int) {
+        companion object {
+            fun parse(b: ByteArray): Wav {
+                fun le32(i: Int) = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8) or ((b[i + 2].toInt() and 0xff) shl 16) or ((b[i + 3].toInt() and 0xff) shl 24)
+                fun le16(i: Int) = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
+                require(b.size > 44 && String(b, 0, 4) == "RIFF" && String(b, 8, 4) == "WAVE") { "not a WAV file" }
+                var i = 12
+                var rate = 0; var ch = 0; var bits = 0; var fmt = 0
+                while (i + 8 <= b.size) {
+                    val id = String(b, i, 4); val len = le32(i + 4)
+                    if (id == "fmt ") { fmt = le16(i + 8); ch = le16(i + 10); rate = le32(i + 12); bits = le16(i + 22) }
+                    if (id == "data") {
+                        require(fmt == 1 && bits == 16) { "WAV must be 16-bit PCM (got format $fmt, $bits bit)" }
+                        return Wav(rate, ch, i + 8, minOf(b.size, i + 8 + len))
+                    }
+                    i += 8 + len + (len and 1)
+                }
+                error("WAV has no data chunk")
+            }
         }
     }
 
