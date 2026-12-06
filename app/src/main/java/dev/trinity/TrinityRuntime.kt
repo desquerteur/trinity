@@ -104,6 +104,10 @@ class TrinityRuntime(val context: Context) {
     init {
         brain.localCommand = { timers.handle(it) }
         brain.settingsCommand = { voiceSettings.handle(it) }
+        voice.ensureWhisper = {
+            val spec = ModelCatalog.byId(store.current.system.sttModelId)
+            if (spec != null && ModelCatalog.isInstalled(context, spec) && stt.available()) stt.start(ModelCatalog.localPath(context, spec)) else false
+        }
         timers.ringer = { _, text -> voice.ring(text) }
         timers.stopper = { voice.stopRing() }
     }
@@ -212,7 +216,10 @@ class TrinityRuntime(val context: Context) {
         // speech models: every voice satellite needs STT + TTS locally (audio never leaves the device)
         if (Role.VOICE_SATELLITE in roles || Role.STANDALONE in roles) {
             ModelCatalog.byId(sys.sttModelId)?.let { spec ->
-                if (ModelCatalog.isInstalled(context, spec)) { if (!stt.ready && stt.available()) stt.start(ModelCatalog.localPath(context, spec)) }
+                // Whisper stays out of RAM while the system recognizer does the work (0.3.25); it loads
+                // on demand if that one fails (voice.ensureWhisper)
+                val whisperNeeded = sys.sttEngine == "whisper" || !androidStt.available()
+                if (ModelCatalog.isInstalled(context, spec)) { if (whisperNeeded && !stt.ready && stt.available()) stt.start(ModelCatalog.localPath(context, spec)) }
                 else downloader.ensure(spec)
             }
             ModelCatalog.byId(sys.voiceId)?.let { spec ->
@@ -258,7 +265,8 @@ class TrinityRuntime(val context: Context) {
                     if (!ok) {
                         if (workers.isNotEmpty()) combinedFailed = true
                         TLog.w("Compute", "combined start failed; falling back to this phone alone")
-                        llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec))
+                        val alone = fittingModel(llmSpec)
+                        if (alone != null) llama.start(alone.id, ModelCatalog.localPath(context, alone))
                     }
                     cluster.nudge()
                 }
@@ -269,9 +277,12 @@ class TrinityRuntime(val context: Context) {
         } else if (Role.INFERENCE_WORKER in roles && c.inference != "external" && llmSpec != null) {
             draining = false
             if (ModelCatalog.isInstalled(context, llmSpec)) {
+                // a model too big for this phone alone (e.g. the 3B on 3.6 GB while the other phone is
+                // away) runs as the biggest installed model that fits; the system choice stays as it is
+                val alone = fittingModel(llmSpec)
                 val ls = llama.state.value
-                if (!ls.ready || ls.modelId != llmSpec.id || ls.rpc.isNotEmpty()) {
-                    if (!ls.loading) { llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec)); cluster.nudge() }
+                if (alone != null && (!ls.ready || ls.modelId != alone.id || ls.rpc.isNotEmpty())) {
+                    if (!ls.loading) { llama.start(alone.id, ModelCatalog.localPath(context, alone)); cluster.nudge() }
                 }
             } else downloader.ensure(llmSpec)
         } else if ((llama.state.value.ready || llama.state.value.loading) && System.currentTimeMillis() > onDemandUntil) {
@@ -360,12 +371,32 @@ class TrinityRuntime(val context: Context) {
     /** Loads the local model on demand (standalone fallback, e.g. carried out of the house). */
     suspend fun ensureLocalModel(): Boolean = modelMutex.withLock {
         if (llama.state.value.ready) { onDemandUntil = System.currentTimeMillis() + 120_000; return true }
-        val spec = ModelCatalog.byId(store.current.system.llmModelId) ?: return false
-        if (!ModelCatalog.isInstalled(context, spec)) return false
+        val wanted = ModelCatalog.byId(store.current.system.llmModelId) ?: return false
+        if (!ModelCatalog.isInstalled(context, wanted)) return false
+        val spec = fittingModel(wanted) ?: return false
         draining = false
         onDemandUntil = System.currentTimeMillis() + 120_000
         return llama.start(spec.id, ModelCatalog.localPath(context, spec))
     }
+
+    /**
+     * The model this phone can run alone: [wanted] when it fits in 60 % of its RAM, else the biggest
+     * installed LLM that does (0.3.25: starting the 3B alone on a 3.6 GB phone got Trinity killed by
+     * lmkd within seconds). Null when nothing fits.
+     */
+    private fun fittingModel(wanted: dev.trinity.models.ModelSpec): dev.trinity.models.ModelSpec? {
+        val (ramTotal, _) = DeviceProbe.memInfoMb(context)
+        fun fits(s: dev.trinity.models.ModelSpec) = s.ramMb <= 0 || s.ramMb <= ramTotal * 0.6
+        if (fits(wanted)) return wanted
+        val alt = ModelCatalog.all
+            .filter { it.kind == wanted.kind && it.id != wanted.id && fits(it) && ModelCatalog.isInstalled(context, it) }
+            .maxByOrNull { it.ramMb }
+        if (lastFitWarn != wanted.id) TLog.w("Compute", "${wanted.id} needs ${wanted.ramMb} MB, too big for this phone alone ($ramTotal MB): " +
+            (alt?.let { "using ${it.id}" } ?: "no smaller model installed"))
+        lastFitWarn = wanted.id
+        return alt
+    }
+    @Volatile private var lastFitWarn = ""
 
     fun stop() {
         voice.stop()

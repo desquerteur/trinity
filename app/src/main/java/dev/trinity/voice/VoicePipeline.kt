@@ -74,6 +74,9 @@ class VoicePipeline(
     /** True while the name training records takes: the voice loop releases the microphone. */
     @Volatile var paused = false
 
+    /** Loads Whisper on demand when the system recognizer fails (it is not kept in RAM otherwise). */
+    @Volatile var ensureWhisper: (suspend () -> Boolean)? = null
+
     private fun updateNameSpotter(c: dev.trinity.core.DeviceConfig) {
         val s = c.system
         val key = if (s.nameEnabled && s.nameTemplates.isNotEmpty()) "${s.nameTrainedAt}/${s.nameThreshold}/${s.nameSensitivity}/${s.nameTemplates.size}" else ""
@@ -305,6 +308,7 @@ class VoicePipeline(
             if (useWhisper) {
                 val pcm = record(mic, ep, timeout) ?: return
                 if (cancelTurn) return
+                if (!stt.ready) runCatching { runBlocking { ensureWhisper?.invoke() } }
                 if (!stt.ready) { set(EyeState.ERROR, "Speech recognition is not ready yet"); speakSafe(notReadyText()); return }
                 set(EyeState.UNDERSTANDING, "")
                 text = runCatching { runBlocking { stt.transcribe(pcm, c.system.language) } }
