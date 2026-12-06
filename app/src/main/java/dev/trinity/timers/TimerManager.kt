@@ -375,13 +375,17 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val rt = TrinityApp.runtime
-        TLog.i("Timer", "boot completed")
+        if (!rt.store.current.onboarded) return
+        // Explicit timers survive a reboot independently of the always-on assistant.
         rt.timers.rearm()
-        if (rt.store.current.onboarded) {
-            runCatching { TrinityService.start(context) }.onFailure { TLog.w("Timer", "service start after boot: ${it.message}") }
-            // Android 14+ gives the microphone only to a service started while Trinity is visible
-            dev.trinity.admin.DeviceControl.applyOwnerPolicies(context)
-            dev.trinity.admin.DeviceControl.openAfterBoot(context)
+        // Device owner or the explicit "open after restart" overlay opt-in.
+        // On regular devices the boot broadcast must not start a voice service.
+        if (!dev.trinity.admin.DeviceControl.canStartFromBackground(context)) {
+            TLog.i("Timer", "boot: assistant autostart off")
+            return
         }
+        runCatching { TrinityService.start(context) }.onFailure { TLog.w("Timer", "service start after boot: ${it.message}") }
+        dev.trinity.admin.DeviceControl.applyOwnerPolicies(context)
+        dev.trinity.admin.DeviceControl.openAfterBoot(context)
     }
 }
