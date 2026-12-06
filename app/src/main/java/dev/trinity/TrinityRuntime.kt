@@ -1,4 +1,4 @@
-﻿package dev.trinity
+package dev.trinity
 
 import android.content.Context
 import dev.trinity.cluster.ClusterNode
@@ -232,17 +232,29 @@ class TrinityRuntime(val context: Context) {
             view.members.any { it.deviceId != c.deviceId && it.online && it.status.rpcPeers.isNotEmpty() }
         if (!combined && rpc.running && !workerInUse) rpc.stop()
         if (combined && llmSpec != null) {
-            // combined compute: every docked phone lends its RAM/CPU through an RPC worker; only the
-            // coordinator runs llama-server and splits the one model across all workers (itself included)
+            // combined compute: every other docked phone lends its RAM/CPU through an RPC worker; only
+            // the coordinator runs llama-server. It keeps its own share of the layers on its CPU, read
+            // from the memory-mapped model file (no local RPC worker: that copied the share into
+            // anonymous memory and got Trinity killed by lmkd on 3.6 GB phones, 0.3.25).
             draining = false
-            rpc.ensureRunning()
+            val otherUsesMyWorker = view.members.any { it.deviceId != c.deviceId && it.online && it.status.rpcPeers.isNotEmpty() }
+            if (!view.isCoordinator) rpc.ensureRunning()
+            else if (rpc.running && !otherUsesMyWorker) rpc.stop()
             if (view.isCoordinator) {
                 if (!ModelCatalog.isInstalled(context, llmSpec)) { downloader.ensure(llmSpec); return }
-                val workers = rpcWorkers()
+                val found = rpcWorkers()
+                val workers = found.map { it.first }
                 val ls = llama.state.value
                 if (!ls.loading && (!ls.ready || ls.modelId != llmSpec.id || ls.rpc != workers)) {
-                    TLog.i("Compute", "combined compute across ${workers.size} workers: ${workers.joinToString()}")
-                    val ok = llama.start(llmSpec.id, ModelCatalog.localPath(context, llmSpec), rpc = workers)
+                    val file = ModelCatalog.localPath(context, llmSpec)
+                    val layers = dev.trinity.intelligence.GgufInfo.blockCount(file)
+                    val localFree = DeviceProbe.memInfoMb(context).second.coerceAtLeast(1)
+                    val remoteFree = found.sumOf { it.second }.coerceAtLeast(1)
+                    // split by free memory, but always keep at least one layer on each side
+                    val remote = if (layers <= 1 || workers.isEmpty()) 0
+                        else Math.round(layers * remoteFree.toDouble() / (remoteFree + localFree)).toInt().coerceIn(1, layers - 1)
+                    TLog.i("Compute", "combined compute: $remote of $layers layers on ${workers.joinToString()} (free ${remoteFree} MB), rest here (free $localFree MB)")
+                    val ok = llama.start(llmSpec.id, file, rpc = workers, remoteLayers = remote)
                     if (!ok) {
                         if (workers.isNotEmpty()) combinedFailed = true
                         TLog.w("Compute", "combined start failed; falling back to this phone alone")
@@ -305,7 +317,7 @@ class TrinityRuntime(val context: Context) {
         when {
             phones < 2 -> choose("single", "no other phone to share with")
             tooBig && sys.computeAuto != "combined" -> choose("combined", "model needs ${spec.ramMb} MB, this phone has $ramTotal MB")
-            tooBig -> if (ls.rpc.size == phones && combinedKey !in sys.computeBench) record(combinedKey, llama.benchmark())
+            tooBig -> if (ls.rpc.size == phones - 1 && combinedKey !in sys.computeBench) record(combinedKey, llama.benchmark())
             sys.computeAuto == "single" && ls.rpc.isEmpty() && singleKey !in sys.computeBench ->
                 record(singleKey, llama.benchmark())
             sys.computeAuto == "single" && combinedKey !in sys.computeBench ->
@@ -315,7 +327,7 @@ class TrinityRuntime(val context: Context) {
             // three minutes without workers count)
             sys.computeAuto == "combined" && ls.rpc.isEmpty() && combinedKey !in sys.computeBench &&
                 (combinedFailed || System.currentTimeMillis() - autoCombinedSince > 180_000) -> record(combinedKey, 0f)
-            sys.computeAuto == "combined" && ls.rpc.size == phones && combinedKey !in sys.computeBench ->
+            sys.computeAuto == "combined" && ls.rpc.size == phones - 1 && combinedKey !in sys.computeBench ->
                 record(combinedKey, llama.benchmark())
             singleKey in sys.computeBench && combinedKey in sys.computeBench -> {
                 val single = sys.computeBench.getValue(singleKey)
@@ -331,7 +343,7 @@ class TrinityRuntime(val context: Context) {
      * RPC workers for the combined model: this phone's own worker plus every online docked member
      * whose worker answers, sorted so the list (and with it the running model) stays stable.
      */
-    private fun rpcWorkers(): List<String> {
+    private fun rpcWorkers(): List<Pair<String, Long>> {
         val me = store.current.deviceId
         // A worker serves one client at a time: while our llama-server is connected it refuses new
         // connections, so workers already in use count as present without probing them again.
@@ -339,11 +351,10 @@ class TrinityRuntime(val context: Context) {
         fun alive(host: String, port: Int) = "$host:$port" in inUse || dev.trinity.intelligence.RpcWorker.reachable(host, port)
         val others = cluster.view.value.members
             .filter { it.deviceId != me && it.online && it.status.rpcPort > 0 && !it.status.draining && Role.INFERENCE_WORKER in it.roles }
-            .mapNotNull { m -> m.status.addresses.firstOrNull { alive(it, m.status.rpcPort) }?.let { "$it:${m.status.rpcPort}" } }
-            .sorted()
-        val self = if (rpc.running && alive("127.0.0.1", dev.trinity.intelligence.RpcWorker.PORT)) listOf("127.0.0.1:${dev.trinity.intelligence.RpcWorker.PORT}") else emptyList()
-        // one worker alone is just this phone with extra overhead: split only across two or more
-        return (self + others).takeIf { it.size >= 2 } ?: emptyList()
+            .mapNotNull { m -> m.status.addresses.firstOrNull { alive(it, m.status.rpcPort) }?.let { "$it:${m.status.rpcPort}" to m.status.ramFreeMb.toLong() } }
+            .sortedBy { it.first }
+        // this phone computes its own share on its CPU; the others lend theirs through their workers
+        return others
     }
 
     /** Loads the local model on demand (standalone fallback, e.g. carried out of the house). */

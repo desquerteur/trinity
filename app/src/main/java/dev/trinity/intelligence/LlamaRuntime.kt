@@ -35,7 +35,14 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
 
     fun available() = proc.available()
 
-    suspend fun start(modelId: String, model: File, contextSize: Int = 4096, rpc: List<String> = emptyList()): Boolean = mutex.withLock {
+    /**
+     * [remoteLayers]: with [rpc] workers, how many of the model's layers go to them; the rest stay on
+     * this phone's CPU, read straight from the memory-mapped model file. File-backed pages can be
+     * dropped and re-read under memory pressure, so the coordinator is not killed for its share
+     * (0.3.25: a local RPC worker held ~900 MB of anonymous memory and lmkd killed Trinity on 3.6 GB
+     * phones). 0 = all layers to the workers.
+     */
+    suspend fun start(modelId: String, model: File, contextSize: Int = 4096, rpc: List<String> = emptyList(), remoteLayers: Int = 0): Boolean = mutex.withLock {
         val s = _state.value
         if (s.ready && s.modelId == modelId && s.rpc == rpc && proc.running) return true
         _state.value = State(modelId, ready = false, loading = true, rpc = rpc)
@@ -45,14 +52,14 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
             "-c", (if (rpc.isEmpty()) contextSize else minOf(contextSize, 2048)).toString(), "-t", threads.toString(), "-np", "1",
             "--alias", modelId, "--no-webui", "--jinja",
         )
-        if (rpc.isNotEmpty()) args += listOf("--rpc", rpc.joinToString(","), "-ngl", "99")
+        if (rpc.isNotEmpty()) args += listOf("--rpc", rpc.joinToString(","), "-ngl", (if (remoteLayers > 0) remoteLayers else 99).toString())
         if (DeviceProbe.cpuVariant != "v8" && rpc.isEmpty()) args += listOf("-fa", "on")
         proc.start(args)
         // a split model first streams its layers to the other phones over Wi-Fi, which takes longer
         val ok = NativeProcess.waitHealthy("http://127.0.0.1:$PORT/health", if (rpc.isEmpty()) 180_000 else 600_000) { proc.running }
         _state.value = if (ok) State(modelId, ready = true, rpc = rpc)
         else State(modelId, error = proc.lastLines.takeLast(2).joinToString(" | ").ifEmpty { "llama-server did not start" }, rpc = rpc)
-        TLog.i(TAG, "llama-server ready=$ok model=$modelId threads=$threads" + if (rpc.isEmpty()) "" else " split across ${rpc.joinToString()}")
+        TLog.i(TAG, "llama-server ready=$ok model=$modelId threads=$threads" + if (rpc.isEmpty()) "" else " split across ${rpc.joinToString()} ($remoteLayers layers remote, rest local)")
         ok
     }
 
