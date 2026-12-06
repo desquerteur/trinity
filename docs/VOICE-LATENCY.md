@@ -95,3 +95,26 @@ questions and a test history, never record household speech for this benchmark.
    phrase plays once, in order. Then interrupt during prefill and again during
    playback: check that no old speech resumes, and that no recognizer opens
    afterward with follow-up off unless the user issues a fresh wake.
+
+### Galaxy A51 spot check, 6 December 2026
+
+Physical A51, local Qwen2.5 1.5B Q4_K_M, single compute, Kerstin voice at 1×,
+26.4 °C at each sample. Three exact synthetic debug prompts per version: one
+sentence on the benefit of a thermos, one on its disadvantage, and one asking
+for an alternative. This bypasses microphone/wake/STT. Memory was enabled and
+its stored history was not reset; the new build starts with a fresh server
+slot after install. Treat this as a practical spot check, not a controlled
+cold-cache comparison and not the A05s 0.5B audible target.
+
+| Turn | 0.3.31 first PCM | 0.3.32 first PCM | 0.3.32 first text | 0.3.32 reused tokens |
+| --- | ---: | ---: | ---: | ---: |
+| First | 37.20 s | 38.17 s | 33.73 s | 0 |
+| Warm follow-up 1 | 29.07 s | 22.68 s | 19.98 s | 139 |
+| Warm follow-up 2 | 30.73 s | 21.50 s | 18.95 s | 145 |
+
+Across the two warm follow-ups the median fell from 29.90 s to 22.09 s
+(26% less time). The first answer did not improve in this sample. The new
+build spent 18.86–19.88 s in prefill on the warm turns, so prompt ingestion
+remains the largest delay on this phone. No Trinity crash was observed in
+the crash buffer during the three prompts. The acoustic wake test and the
+A05s 0.5B benchmark were unavailable here.
