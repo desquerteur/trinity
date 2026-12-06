@@ -102,7 +102,7 @@ class Brain(
     }
 
     fun buildMessages(userText: String, live: WebResearch.Findings? = null): List<ChatMessage> {
-        val msgs = mutableListOf(ChatMessage("system", systemPrompt() + (live?.let { "\n\n" + WebResearch.contextMessage(it) } ?: "")))
+        val msgs = mutableListOf(ChatMessage("system", systemPrompt() + (live?.let { "\n\n" + WebResearch.contextMessage(it, store.current.system.language) } ?: "")))
         if (store.current.system.memoryEnabled) {
             conversation.recent(12).forEach { msgs += ChatMessage(if (it.role == "assistant") "assistant" else "user", it.text) }
         }
@@ -141,10 +141,17 @@ class Brain(
         val live = if (kind != null) {
             val t0 = System.currentTimeMillis()
             WebResearch.research(userText, c.system.language, c.system.searchUrl).also {
-                TLog.i("Web", if (it == null) "research ($kind) found nothing" else "research ($kind) ${it.text.length} chars, ${it.sources.size} sources in ${System.currentTimeMillis() - t0} ms")
+                TLog.i("Web", if (it == null || it.failed) "research ($kind) found nothing" else "research ($kind) ${it.text.length} chars, ${it.sources.size} sources in ${System.currentTimeMillis() - t0} ms")
             }
         } else null
         lastSources = live?.sources.orEmpty()
+        // weather and headlines are spoken straight from the data - small models garble or ignore them
+        live?.spoken?.let { text ->
+            lastSource = "web"
+            onDelta(text)
+            remember(userText, text)
+            return text
+        }
         val messages = buildMessages(userText, live)
         val maxTokens = 220
         val roles = effectiveRoles()

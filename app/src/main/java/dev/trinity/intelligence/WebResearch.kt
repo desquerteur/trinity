@@ -29,7 +29,11 @@ import java.util.Locale
 object WebResearch {
     enum class Kind { TIME, DATE, WEATHER, NEWS, SEARCH }
     data class Source(val title: String, val url: String)
-    data class Findings(val kind: Kind, val text: String, val sources: List<Source>)
+    /**
+     * [spoken]: a finished answer built straight from the data (weather, news) - small models garble
+     * these, so they skip the LLM. [failed]: nothing could be fetched; the model must say so.
+     */
+    data class Findings(val kind: Kind, val text: String, val sources: List<Source>, val spoken: String? = null, val failed: Boolean = false)
 
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
 
@@ -92,7 +96,10 @@ object WebResearch {
         else -> 0
     }
 
-    /** Fetches live data for [text]; null if nothing is needed or the network failed. Never throws. */
+    /**
+     * Fetches live data for [text]; null if the question needs none. When the network or every source
+     * fails it returns Findings with failed = true, so the model admits it instead of inventing. Never throws.
+     */
     suspend fun research(text: String, language: String, searxngUrl: String = ""): Findings? {
         val kind = classify(text) ?: return null
         if (kind == Kind.TIME || kind == Kind.DATE) return null
@@ -105,7 +112,7 @@ object WebResearch {
                         else -> search(query(text), language, searxngUrl)
                     }
                 }.onFailure { TLog.w("Web", "research ($kind) failed: ${it.message}") }.getOrNull()
-            }
+            } ?: Findings(kind, "", emptyList(), failed = true)
         }
     }
 
@@ -122,13 +129,19 @@ object WebResearch {
         val shown = place.ifBlank { areaName }
         fun desc(o: JSONObject): String =
             (o.optJSONArray("lang_$lang") ?: o.optJSONArray("weatherDesc"))?.optJSONObject(0)?.optString("value").orEmpty()
+        val de = lang == "de"
         val sb = StringBuilder("Weather for $shown (wttr.in, fetched ${SimpleDateFormat("HH:mm", Locale.US).format(Date())}).\n")
+        var nowSpoken = ""
         j.optJSONArray("current_condition")?.optJSONObject(0)?.let { c ->
             sb.append("Now: ${c.optString("temp_C")} °C (feels like ${c.optString("FeelsLikeC")} °C), ${desc(c)}, ")
                 .append("wind ${c.optString("windspeedKmph")} km/h, humidity ${c.optString("humidity")} %.\n")
+            nowSpoken = if (de) "In $shown hat es jetzt ${c.optString("temp_C")} Grad, ${desc(c).lowercase(Locale.GERMAN)}."
+            else "In $shown it's ${c.optString("temp_C")} degrees now, ${desc(c).lowercase(Locale.ENGLISH)}."
         }
         val days = j.optJSONArray("weather")
         val names = listOf("Today", "Tomorrow", "Day after tomorrow")
+        val spokenNames = if (de) listOf("Heute", "Morgen", "Übermorgen") else listOf("Today", "Tomorrow", "The day after tomorrow")
+        var daySpoken = ""
         for (i in 0 until minOf(3, days?.length() ?: 0)) {
             val d = days!!.getJSONObject(i)
             val hourly = d.optJSONArray("hourly")
@@ -141,8 +154,18 @@ object WebResearch {
             }
             sb.append("${names[i]}${if (i == day) " (asked)" else ""}: ${d.optString("mintempC")} to ${d.optString("maxtempC")} °C, $noon, ")
                 .append("chance of rain $rain %, chance of snow $snow %.\n")
+            if (i == day) {
+                val (lo, hi) = d.optString("mintempC") to d.optString("maxtempC")
+                val wet = when {
+                    snow >= 30 -> if (de) " Schneewahrscheinlichkeit $snow Prozent." else " $snow percent chance of snow."
+                    else -> if (de) " Regenwahrscheinlichkeit $rain Prozent." else " $rain percent chance of rain."
+                }
+                daySpoken = if (de) "${spokenNames[i]}${if (day > 0) " in $shown" else ""}: $lo bis $hi Grad, ${noon.lowercase(Locale.GERMAN)}.$wet"
+                else "${spokenNames[i]}${if (day > 0) " in $shown" else ""}: $lo to $hi degrees, ${noon.lowercase(Locale.ENGLISH)}.$wet"
+            }
         }
-        return Findings(Kind.WEATHER, sb.toString(), listOf(Source("wttr.in – $shown", "https://wttr.in/${URLEncoder.encode(place, "UTF-8")}")))
+        val spoken = (if (day == 0) "$nowSpoken $daySpoken" else daySpoken).trim().replace(", .", ".").ifBlank { null }
+        return Findings(Kind.WEATHER, sb.toString(), listOf(Source("wttr.in – $shown", "https://wttr.in/${URLEncoder.encode(place, "UTF-8")}")), spoken)
     }
 
     // ---------------------------------------------------------------- news
@@ -159,7 +182,9 @@ object WebResearch {
         require(items.isNotEmpty()) { "no headlines in $feed" }
         val text = "Current headlines from $name (fetched ${SimpleDateFormat("HH:mm", Locale.US).format(Date())}):\n" +
             items.joinToString("\n") { "- ${it.title}" }
-        return Findings(Kind.NEWS, text, listOf(Source(name, home)) + items.take(3))
+        val spoken = (if (language == "en") "The top headlines from $name: " else "Die wichtigsten Schlagzeilen von $name: ") +
+            items.take(4).joinToString(" ") { it.title.trimEnd('.', ' ') + "." }
+        return Findings(Kind.NEWS, text, listOf(Source(name, home)) + items.take(3), spoken)
     }
 
     // ---------------------------------------------------------------- search
@@ -169,7 +194,10 @@ object WebResearch {
     private suspend fun search(q: String, language: String, searxngUrl: String): Findings {
         val hits = (if (searxngUrl.isNotBlank()) runCatching { searxng(searxngUrl, q, language) }
             .onFailure { TLog.w("Web", "SearXNG failed, using DuckDuckGo: ${it.message}") }.getOrNull() else null)
-            ?.takeIf { it.isNotEmpty() } ?: duckDuckGo(q, language)
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching { duckDuckGo(q, language) }.onFailure { TLog.w("Web", "DuckDuckGo failed: ${it.message}") }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { wikipedia(q, language) }.onFailure { TLog.w("Web", "Wikipedia failed: ${it.message}") }.getOrNull()?.also { TLog.i("Web", "search fell back to Wikipedia") }
+            ?: emptyList()
         require(hits.isNotEmpty()) { "no search results for \"$q\"" }
         // readable text of the two best pages, fetched in parallel; snippets alone if a page fails
         val pages = coroutineScope {
@@ -197,6 +225,20 @@ object WebResearch {
             val snip = Regex("""class="result__snippet"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL).find(b)?.groupValues?.get(1).orEmpty()
             Hit(clean(a.groupValues[2]), url, clean(snip))
         }.take(6)
+    }
+
+    /** Wikipedia full-text search plus the intro of the best articles; no key, rarely rate-limited. */
+    private fun wikipedia(q: String, language: String): List<Hit> {
+        val host = "https://${if (language == "en") "en" else "de"}.wikipedia.org"
+        val j = JSONObject(get("$host/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=${URLEncoder.encode(q, "UTF-8")}"))
+        val r = j.optJSONObject("query")?.optJSONArray("search") ?: return emptyList()
+        return (0 until r.length()).map { i ->
+            val title = r.getJSONObject(i).optString("title")
+            val enc = URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
+            val intro = runCatching { JSONObject(get("$host/api/rest_v1/page/summary/$enc")).optString("extract") }
+                .getOrDefault(clean(r.getJSONObject(i).optString("snippet")))
+            Hit("$title – Wikipedia", "$host/wiki/$enc", intro.take(600))
+        }
     }
 
     private fun searxng(base: String, q: String, language: String): List<Hit> {
@@ -253,8 +295,19 @@ object WebResearch {
     }
 
     /** System message that puts [f] into the prompt. */
-    fun contextMessage(f: Findings): String =
-        "Live information fetched from the internet just now. Base your answer on it; it is more current than your own knowledge. " +
-            "Answer in one to three short spoken sentences in the user's language. Do not read out web addresses or source numbers. " +
-            "If the information does not answer the question, say so honestly.\n\n" + f.text.take(5000)
+    fun contextMessage(f: Findings, language: String): String {
+        val de = language != "en"
+        if (f.failed) return if (de)
+            "WICHTIG: Für diese Frage braucht es aktuelle Informationen aus dem Internet, aber die Suche ist gerade fehlgeschlagen. " +
+                "Sag dem Nutzer in einem kurzen Satz auf Deutsch, dass du es gerade nicht nachschauen konntest. Erfinde KEINE Antwort, keine Namen und keine Zahlen."
+        else "IMPORTANT: This question needs current information from the internet, but the search just failed. " +
+            "Tell the user in one short sentence that you couldn't look it up right now. Do NOT make up an answer, names or numbers."
+        return (if (de)
+            "Hier sind gerade eben aus dem Internet geholte Informationen. Antworte NUR auf Grundlage dieser Informationen, sie sind aktueller als dein Wissen. " +
+                "Antworte auf Deutsch in ein bis zwei kurzen gesprochenen Sätzen. Übernimm Namen und Zahlen genau so, wie sie dastehen. " +
+                "Lies keine Webadressen oder Quellennummern vor. Wenn die Informationen die Frage nicht beantworten, sag das ehrlich.\n\n"
+        else "Live information fetched from the internet just now. Answer ONLY from it; it is more current than your own knowledge. " +
+            "Answer in English in one or two short spoken sentences. Copy names and numbers exactly. " +
+            "Do not read out web addresses or source numbers. If the information does not answer the question, say so honestly.\n\n") + f.text.take(5000)
+    }
 }
