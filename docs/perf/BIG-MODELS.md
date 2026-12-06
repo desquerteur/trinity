@@ -148,3 +148,35 @@ Model licences follow **upstream weights** and must be checked independently of 
 2. Repeat same suite with fixed A51 worker and known per-device budgets, try 40/50/60% remote layers, and compare 2.4 to 5 GHz without changing thermals. Record cold and cached load, allocation failures, and median/worst decode. A 2.2 tok/s run with intermittent startup abort is not a release gate pass.
 3. Recapture official 0.5/1.5/3B and evaluate realistic long German prompts and structured commands. Compare Q4_0 online repack on/off and KV f16/Q8 at the same context. Record phone transfer factors per quant/model; do not infer them from PC ISA.
 4. Only when approved, run Fold4 locally; then A05s coordinator with Fold4 as the only RPC endpoint (all or nearly all layers), then a third phone only if two devices fail to fit. Select >=5 and >=2 by sustained generation, successful starts and quality, not disk capacity alone.
+
+### A51 model lifecycle check · Trinity 0.3.33
+
+This release changes model startup, not llama.cpp flags. Local Qwen2.5 1.5B Q4_K_M
+on the A51, single compute, 27.5 °C at each sample. Three direct llama-server
+requests per build through a temporary USB forward: neutral Austria prompt,
+40 generated tokens, temperature 0, prompt cache disabled. No STT, TTS, or
+conversation state in these throughput runs.
+
+| Build | Decode (tok/s) | Median | Median request wall time |
+| --- | --- | ---: | ---: |
+| 0.3.32 | 7.47 / 7.04 / 6.88 | 7.04 | 9.05 s |
+| 0.3.33 | 6.90 / 6.51 / 6.77 | 6.77 | 9.40 s |
+
+This small sample shows no speed gain; the roughly 4% lower median is not
+enough to establish a regression. The 1.5B clears 5 tok/s on this workload.
+It is the largest model verified above 5 tok/s on the A51 in this check,
+not a measured upper bound for the phone.
+
+A switch from a starting 1.5B to 0.5B rejected the obsolete load and logged
+its stop before launching 0.5B; the replacement was ready in 2.09 s from
+native launch. A synthetic request queued before 1.5B became ready completed
+with one native launch and first PCM at 39.63 s. The selected system model
+and single compute were restored. Simulated USB unplug with portable mode
+enabled removed coordinator/API roles while retaining local inference on the
+fully charged A51; normal charging and roles returned after resetting the
+simulation. No matching Trinity crash entry was observed after install.
+
+Raw local results: build/a51-lifecycle-baseline-0.3.32.json,
+build/a51-lifecycle-baseline-0.3.33.json, build/model-smoke-0.3.33.json.
+The A05s was unavailable; split startup, actual battery operation and the
+largest viable model above 2 tok/s remain unverified in this release.
