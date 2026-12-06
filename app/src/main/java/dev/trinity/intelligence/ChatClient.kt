@@ -111,9 +111,14 @@ object ChatClient {
     }
 }
 
-/** Splits streamed text into speakable sentences as soon as they are complete. */
+/**
+ * Splits streamed text into speakable pieces as soon as they are complete: sentences, and long
+ * clauses at a comma (0.3.29: the first piece from 5 words, later ones from 9), so speech starts
+ * while the model is still writing. A run of 22 words without any punctuation is cut at a space.
+ */
 class SentenceSplitter {
     private val buf = StringBuilder()
+    private var emitted = 0
 
     fun push(delta: String): List<String> {
         buf.append(delta)
@@ -123,24 +128,36 @@ class SentenceSplitter {
             if (idx < 0) break
             val s = buf.substring(0, idx + 1).trim()
             buf.delete(0, idx + 1)
-            if (s.isNotBlank()) out += s
+            if (s.isNotBlank()) { out += s; emitted++ }
         }
         return out
     }
 
     fun flush(): String? = buf.toString().trim().also { buf.clear() }.ifBlank { null }
 
+    /** Forget the text so far (the cluster moved the request to another node). */
+    fun reset() { buf.clear(); emitted = 0 }
+
     private fun findBoundary(s: CharSequence): Int {
+        var words = 0
         for (i in s.indices) {
             val ch = s[i]
             if (ch == '\n') return i
+            if (ch == ' ' && i > 0 && s[i - 1] != ' ') {
+                words++
+                if (words >= 22) return i
+            }
+            if (ch == ',' && i + 1 < s.length && s[i + 1] == ' ') {
+                // words before this comma: spaces counted so far + the word ending here
+                if (words + 1 >= (if (emitted == 0) 5 else 9)) return i
+            }
             if (ch == '.' || ch == '!' || ch == '?' || ch == ';' || ch == ':') {
                 // need a following space to be sure the sentence ended (not "3.5" or "z.B.")
                 if (i + 1 < s.length && s[i + 1] == ' ') {
                     // avoid splitting after single letters / short abbreviations and ordinals ("1. ")
                     val wordStart = s.lastIndexOf(' ', i - 1).let { if (it < 0) 0 else it + 1 }
                     val word = s.subSequence(wordStart, i)
-                    if (word.length <= 1 || word.all { it.isDigit() }) continue
+                    if (word.length <= 1 || word.all { it.isDigit() } || word.contains('.')) continue
                     if (i >= 20) return i
                 }
             }

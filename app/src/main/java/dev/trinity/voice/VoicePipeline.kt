@@ -74,6 +74,13 @@ class VoicePipeline(
     /** True while the name training records takes: the voice loop releases the microphone. */
     @Volatile var paused = false
 
+    /** Time from the recognized question to the first spoken sample of the last answer (ms). */
+    @Volatile var lastFirstWordMs = 0L; private set
+    @Volatile private var debugText: String? = null
+
+    /** Feeds [text] into the voice loop as if it had just been recognized (tests without a person). */
+    fun debugAsk(text: String) { debugText = text }
+
     /** Loads Whisper on demand when the system recognizer fails (it is not kept in RAM otherwise). */
     @Volatile var ensureWhisper: (suspend () -> Boolean)? = null
 
@@ -222,6 +229,16 @@ class VoicePipeline(
                 val frame = mic.read()
                 val level = AudioInput.levelDb(frame)
                 _status.value = _status.value.copy(micLevel = ((level + 60f) / 60f).coerceIn(0f, 1f))
+                debugText?.let { dbg ->
+                    debugText = null
+                    TLog.i(TAG, "debug ask: $dbg")
+                    lastInteraction = System.currentTimeMillis()
+                    _status.value = _status.value.copy(lastHeard = dbg, caption = dbg, sttUsed = "debug", sttMs = 0)
+                    answer(mic, dbg)
+                    detector!!.reset()
+                    if (_status.value.state !in setOf(EyeState.ERROR, EyeState.CONFUSED)) set(EyeState.IDLE)
+                    continue
+                }
                 var triggered = false
                 var confidence = 1f
                 if (pushToTalk) { pushToTalk = false; triggered = true }
@@ -374,6 +391,8 @@ class VoicePipeline(
     /** Streams the answer into TTS sentence by sentence. Returns false if the turn was aborted. */
     private fun answer(mic: AudioInput, userText: String): Boolean {
         set(EyeState.THINKING, userText)
+        val t0 = System.currentTimeMillis()
+        val firstText = java.util.concurrent.atomic.AtomicLong(0L)
         val sentences = Channel<String>(Channel.UNLIMITED)
         val full = StringBuilder()
         var failed: Throwable? = null
@@ -382,28 +401,45 @@ class VoicePipeline(
             try {
                 brain.answer(
                     userText,
-                    onDelta = { d -> full.append(d); splitter.push(d).forEach { sentences.send(it) } },
-                    onReset = { full.clear(); splitter.flush() },
+                    onDelta = { d ->
+                        full.append(d)
+                        splitter.push(d).forEach { firstText.compareAndSet(0L, System.currentTimeMillis()); sentences.send(it) }
+                    },
+                    onReset = { full.clear(); splitter.reset() },
                 )
-                splitter.flush()?.let { sentences.send(it) }
+                splitter.flush()?.let { firstText.compareAndSet(0L, System.currentTimeMillis()); sentences.send(it) }
             } catch (t: Throwable) {
                 failed = t
             } finally {
                 sentences.close()
             }
         }
+        // 0.3.29: one TTS session per answer – the next piece is synthesized while the current one
+        // plays, so speech starts after the first clause and runs without gaps
         val speaker: Job = scope.launch(Dispatchers.Default) {
-            for (s in sentences) {
-                if (cancelTurn) break
-                val clean = speakable(s)
-                if (clean.isBlank()) continue
-                set(EyeState.SPEAKING, clean)
-                if (tts.ready) runCatching { tts.speak(clean, store.current.system.speechRate) }.onFailure { TLog.e(TAG, "tts", it) }
+            if (!tts.ready) { for (s in sentences) { }; return@launch }
+            val pieces = Channel<String>(Channel.UNLIMITED)
+            val pump = launch {
+                for (s in sentences) {
+                    if (cancelTurn) break
+                    val clean = speakable(s)
+                    if (clean.isNotBlank()) pieces.send(clean)
+                }
+                pieces.close()
+            }
+            val first = runCatching { tts.speakStream(pieces, store.current.system.speechRate) { p -> set(EyeState.SPEAKING, p) } }
+                .onFailure { if (it !is kotlinx.coroutines.CancellationException) TLog.e(TAG, "tts", it) }.getOrDefault(0L)
+            pump.cancel()
+            if (first > 0) {
+                lastFirstWordMs = first - t0
+                TLog.i(TAG, "first word after ${first - t0} ms (first text after ${firstText.get().let { if (it == 0L) -1 else it - t0 }} ms, source ${brain.lastSource})")
             }
         }
         // keep listening for the wake word while thinking/speaking: barge-in
         val det = detector!!
         det.reset()
+        val stopDet = stopDetectorOrNull()?.also { it.reset() }
+        var stopWord = false
         while ((gen.isActive || speaker.isActive) && !Thread.currentThread().isInterrupted) {
             val f = mic.read()
             if (cancelTurn) break
@@ -412,6 +448,18 @@ class VoicePipeline(
                 cancelTurn = true
                 break
             }
+            // "Stopp" ends generation and speech; the conversation ends too (0.3.29)
+            if (stopDet?.detect(f.duplicate().order(ByteOrder.LITTLE_ENDIAN)) != null) {
+                TLog.i(TAG, "stop word while answering")
+                stopWord = true; cancelTurn = true
+                break
+            }
+        }
+        if (stopWord) {
+            tts.stop(); gen.cancel(); speaker.cancel()
+            cancelTurn = false
+            set(EyeState.IDLE, "")
+            return false
         }
         if (cancelTurn) {
             tts.stop(); gen.cancel(); speaker.cancel()

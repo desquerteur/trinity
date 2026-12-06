@@ -137,6 +137,91 @@ class PiperTts(private val context: Context) {
         }
     }
 
+    /**
+     * Speaks the pieces of [texts] as they arrive, on one AudioTrack for the whole answer (0.3.29):
+     * a generator thread synthesizes the next piece while a writer thread plays the current one, so
+     * there is no pause between sentences. [onPiece] is called when a piece starts to play. Returns
+     * the time of the first audible sample (0 if nothing played). Native calls stay on plain threads
+     * (see [speak]); cancelling the caller only stops playback.
+     */
+    suspend fun speakStream(texts: kotlinx.coroutines.channels.ReceiveChannel<String>, speed: Float, onPiece: (String) -> Unit = {}): Long {
+        val engine = tts ?: error("voice not loaded")
+        stopped = false
+        val rate = engine.sampleRate()
+        val inbox = java.util.concurrent.LinkedBlockingQueue<String>()
+        val audio = java.util.concurrent.LinkedBlockingQueue<Pair<String, FloatArray>>()
+        val eos = "\u0000"
+        val done = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+        val firstAudio = java.util.concurrent.atomic.AtomicLong(0L)
+        val gen = Thread({
+            try {
+                while (!stopped) {
+                    val s = inbox.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    if (s == eos) break
+                    val samples = runCatching {
+                        synchronized(speakLock) {
+                            val lang = engine.lang().ifEmpty { "en-us" }
+                            val ph = piperPhonemizeText(s, lang) ?: error("phonemizer failed")
+                            val cps = try { Array(ph.numSentences) { i -> ph.getPhonemes(i) } } finally { ph.close() }
+                            val c = Collector()
+                            engine.generateWithConfigAndCallback("", GenerationConfig(sid = 0, speed = speed, phonemeCodepoints = cps), c)
+                            c.samples()
+                        }
+                    }.onFailure { TLog.w("TTS", "generate: ${it.message}") }.getOrNull()
+                    if (samples != null && samples.isNotEmpty()) audio.put(s to samples)
+                }
+            } finally { audio.put(eos to FloatArray(0)) }
+        }, "trinity-tts-gen")
+        val out = Thread({
+            var err: Throwable? = null
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT), rate))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            track = t
+            var written = 0L
+            try {
+                t.play()
+                val chunk = rate / 25 // 40 ms, so the level follows the audio actually played
+                while (!stopped) {
+                    val (s, samples) = audio.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    if (s == eos) break
+                    onPiece(s)
+                    var i = 0
+                    while (i < samples.size && !stopped) {
+                        val n = minOf(chunk, samples.size - i)
+                        var sum = 0.0
+                        for (k in i until i + n) sum += samples[k] * samples[k]
+                        _level.value = (sqrt(sum / n) * 4).toFloat().coerceIn(0f, 1f)
+                        if (t.write(samples, i, n, AudioTrack.WRITE_BLOCKING) < 0) { stopped = true; break }
+                        firstAudio.compareAndSet(0L, System.currentTimeMillis())
+                        i += n
+                    }
+                    written += samples.size
+                }
+                while (!stopped && t.playbackHeadPosition < written) Thread.sleep(20)
+            } catch (e: Throwable) { err = e } finally {
+                _level.value = 0f
+                runCatching { t.stop() }
+                t.release()
+                track = null
+                done.complete(err)
+            }
+        }, "trinity-tts-out")
+        gen.start(); out.start()
+        try {
+            for (s in texts) { if (stopped) break; if (s.isNotBlank()) inbox.put(s) }
+            inbox.put(eos)
+            done.await()?.let { throw it }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            stop(); inbox.put(eos)
+            throw c
+        }
+        return firstAudio.get()
+    }
+
     fun release() { tts?.release(); tts = null; ready = false }
 
     /** Generates [text] without playing it: samples at 16 kHz (resampled if the voice uses another rate). Blocking. */

@@ -227,6 +227,21 @@ class WebApi(private val rt: TrinityRuntime) {
             }
         }
 
+        // feeds text into the real voice loop as if it had just been recognized: LLM -> streamed TTS
+        // aloud on this phone (tests without a person). GET returns the last time to first word.
+        post("/api/debug/ask") {
+            guarded {
+                val b = JSONObject(call.receiveText())
+                val text = b.optString("text").trim()
+                require(text.isNotEmpty()) { "text missing" }
+                rt.voice.debugAsk(text)
+                ok(JSONObject().put("queued", text))
+            }
+        }
+        get("/api/debug/ask") {
+            guarded { ok(JSONObject().put("firstWordMs", rt.voice.lastFirstWordMs).put("lastAnswer", rt.voice.status.value.lastAnswer)) }
+        }
+
         // name training: takes and room noise as 16 kHz mono WAVs (or recorded on the phone), then train / test
         post("/api/name/take") {
             guarded {
