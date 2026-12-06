@@ -83,11 +83,15 @@ class VoicePipeline(
         if (key == nameKey) return
         nameSpotter?.close(); nameSpotter = null; nameKey = key
         if (key.isEmpty()) return
+        // trainings from before 0.3.27 could be calibrated to 0.99, out of reach of the user's own voice
+        // (live ~0.94); use 0.92 for those right away, without waiting for the config migration
+        val base = if (s.nameThreshold >= 0.985f) 0.92f else s.nameThreshold
+        val thr = (base - s.nameSensitivity).coerceIn(0.7f, 0.995f)
         nameSpotter = runCatching {
             val t = s.nameTemplates.mapNotNull { dev.trinity.voice.name.SpeechEmbedder.decode(it) }
-            dev.trinity.voice.name.NameSpotter(context, t, (s.nameThreshold - s.nameSensitivity).coerceIn(0.7f, 0.995f))
+            dev.trinity.voice.name.NameSpotter(context, t, thr)
         }.onFailure { TLog.e(TAG, "name spotter", it) }.getOrNull()
-        TLog.i(TAG, "name \"${s.nameWord}\" active (${s.nameTemplates.size} templates, threshold ${"%.3f".format(s.nameThreshold - s.nameSensitivity)})")
+        TLog.i(TAG, "name \"${s.nameWord}\" active (${s.nameTemplates.size} templates, threshold ${"%.3f".format(thr)})")
     }
 
     fun start() {
@@ -230,7 +234,7 @@ class VoicePipeline(
                     else if (nameSpotter != null && System.currentTimeMillis() - lastNameLog > 3000) {
                         lastNameLog = System.currentTimeMillis()
                         val p = nameSpotter!!.takePeak()
-                        val thr = c.system.nameThreshold - c.system.nameSensitivity
+                        val thr = nameSpotter!!.threshold
                         if (p >= thr - 0.05f) TLog.i(TAG, "name near-miss ${"%.3f".format(p)} (threshold ${"%.3f".format(thr)})")
                     }
                     if (det == null && nameHit == null && System.currentTimeMillis() - lastPeakLog > 3000) {

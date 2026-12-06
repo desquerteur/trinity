@@ -124,7 +124,7 @@ class SpeechEmbedder(context: Context) : AutoCloseable {
 }
 
 /** Live matcher for the voice loop: 20 ms frames in, a detection out. */
-class NameSpotter(context: Context, private val templates: List<FloatArray>, private val threshold: Float) : AutoCloseable {
+class NameSpotter(context: Context, private val templates: List<FloatArray>, val threshold: Float) : AutoCloseable {
     private val embedder = SpeechEmbedder(context)
     private val stream = embedder.Stream(gated = true)
     private var lastHit = 0L
