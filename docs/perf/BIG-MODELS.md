@@ -241,3 +241,45 @@ are text inference timings, not voice-response latency. A05s and split
 compute were not tested.
 
 Raw local results: build/a51-2b-v0.3.36.json.
+
+### A51 + SM-T720 split-inference proof · Trinity 0.3.36
+
+The A51 ran the signed APK's ARM64 v8 llama-server in an isolated
+temporary process. The tablet ran the same APK's v8 RPC worker. RPC
+used a USB loopback tunnel; no test listener was exposed on the LAN.
+This tests the shipped native backend, **not** Trinity pairing,
+automatic fallback, or Wi-Fi throughput.
+
+Both modes used the same hash-verified Qwen2.5 0.5B Instruct Q4_K_M
+file, 2,048 context, two threads per process, one slot and Flash
+Attention off. Three requests per mode, each with a fixed prompt about
+Vienna and 40 decoded tokens; temperature 0, seed 123, request prompt
+caching off. Timings exclude speech. Peak RSS is for each temporary
+process, not total device RAM.
+
+| Mode | Startup | First text, median | Decode (tok/s) | Median decode | Peak RSS (A51 / tablet) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| A51 alone | 1.85 s | 2.58 s | 12.03 / 11.87 / 11.29 | 11.87 tok/s | 660.2 MiB / — |
+| A51 + tablet, 12 layers requested remotely | 12.45 s | 2.70 s | 4.38 / 4.60 / 4.55 | 4.55 tok/s | 522.0 MiB / 283.7 MiB |
+
+All six responses were byte-identical. The split load logged local
+CPU-mapped tensor buffers plus **244.33 MiB of model weights** on the
+tablet RPC device. The native processes on **both** devices used CPU
+time during each individual request (A51: 1,000–1,076 scheduler ticks;
+tablet: 863–869). This was a real model split, not request delegation
+or mere weight replication. It saved about 138 MiB of A51 process peak
+RSS at the cost of roughly 62% lower decode throughput in this setup.
+
+Stopping the tablet worker made the native coordinator fail its next
+request and exit. It did not continue transparently on the A51.
+Restarting the isolated server without RPC restored a matching answer
+at 11.49 tok/s. Trinity's app-managed fallback remains untested on
+this pair. Keep combined compute off by default; this test neither
+clears a larger model nor establishes a useful network speedup.
+
+No tablet pairing, special permissions, app data changes, or Home
+configuration changes. The test processes, files and USB routes were
+removed. The tablet's Trinity app was still stopped and Home's A51
+still ready in single mode with the original 1.5B fallback.
+
+Raw local results: build/rpc-qa/result.json and build/rpc-qa/recovery.json.
