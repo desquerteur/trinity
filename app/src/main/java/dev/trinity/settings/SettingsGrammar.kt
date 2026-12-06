@@ -176,7 +176,8 @@ object SettingsRegistry {
                 else -> String.format(if (de) Locale.GERMAN else Locale.ENGLISH, "%.2f", f).trimEnd('0').trimEnd(',', '.')
             }
         }
-        is Type.Choice -> t.options.firstOrNull { it.value == v }?.let { if (de) it.de else it.en } ?: v.toString()
+        is Type.Choice -> t.options.firstOrNull { it.value == v }?.let { if (de) it.de else it.en }
+            ?: if (v is Long) (if (de) "eine eigene Farbe" else "a custom colour") else v.toString()
         Type.Text -> v.toString()
     }
 }

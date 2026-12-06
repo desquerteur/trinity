@@ -740,6 +740,34 @@ class ClusterNode(
                 return
             }
         }
+        // mDNS is unreliable on many phones (Samsung drops multicast), so two coordinators could live on
+        // side by side for good, each with its own settings. Ask the known members that are not connected
+        // to us directly whether they coordinate too.
+        val c = store.current
+        val unconnected = c.knownMembers.filter { it.deviceId != me.deviceId && peers[it.deviceId] == null }
+        if (unconnected.isEmpty()) return
+        val rivals = withContext(Dispatchers.IO) {
+            unconnected.flatMap { k -> k.addresses.filter { it.isNotBlank() && it !in me.status.addresses }.map { k to it } }.mapNotNull { (k, host) ->
+                runCatching {
+                    val conn = java.net.URL("http://$host:${k.port}/info").openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 1200; conn.readTimeout = 1200
+                    val body = try { if (conn.responseCode == 200) conn.inputStream.bufferedReader().readText() else "" } finally { conn.disconnect() }
+                    val j = org.json.JSONObject(body)
+                    if (j.optString("sys") == tag && j.optBoolean("coord") && j.optString("did") == k.deviceId) Triple(k, host, j.optLong("term")) else null
+                }.getOrNull()
+            }
+        }
+        for ((k, host, otherTerm) in rivals) {
+            val other = members[k.deviceId]
+            val otherCand = Election.Candidate(k.deviceId, setOf(Role.COORDINATOR), other?.status?.charging ?: true, other?.status?.ramTotalMb ?: 0, other?.priority ?: 0)
+            if (Election.shouldYield(term, myCand, otherTerm, otherCand)) {
+                TLog.w(TAG, "second coordinator ${k.name} (term $otherTerm) found at $host without mDNS; yielding")
+                coordinatorId = k.deviceId
+                pendingHandoverAddrs = listOf(host)
+                stepDown("another coordinator has priority")
+                return
+            }
+        }
     }
 
     /** Before self-promotion: ask every better-ranked known member whether it coordinates or is alive. */
