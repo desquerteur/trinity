@@ -211,7 +211,8 @@ class TrinityRuntime(val context: Context) {
         // inference: start the model when this device is an inference worker, drain and stop it when not
         val llmSpec = ModelCatalog.byId(sys.llmModelId)
         val view = cluster.view.value
-        val combined = sys.computeMode == "combined" && view.paired && view.connected &&
+        val mode = if (sys.computeMode == "auto") sys.computeAuto else sys.computeMode
+        val combined = mode == "combined" && view.paired && view.connected &&
             Role.INFERENCE_WORKER in roles && c.inference != "external" && rpc.available()
         if (!combined && rpc.running) rpc.stop()
         if (combined && llmSpec != null) {
@@ -249,6 +250,55 @@ class TrinityRuntime(val context: Context) {
             if (!draining) { draining = true; cluster.nudge(); delay(1500) }
             llama.stop(); TLog.i("Portable", "local model unloaded to save battery")
             cluster.nudge()
+        }
+        if (sys.computeMode == "auto" && view.isCoordinator && llmSpec != null && Role.INFERENCE_WORKER in roles && c.inference != "external") autoCompute(llmSpec)
+    }
+
+    /**
+     * Compute mode "auto", run by the coordinator: measure this phone alone, then all docked phones
+     * together, store both speeds in the shared config and keep the faster. A model too big for one
+     * phone goes straight to combined. A new phone set or model gets measured again.
+     */
+    private suspend fun autoCompute(spec: dev.trinity.models.ModelSpec) {
+        val sys = store.current.system
+        val ls = llama.state.value
+        if (!ls.ready || ls.loading || ls.modelId != spec.id || brain.active.get() > 0) return
+        val me = store.current.deviceId
+        val phones = 1 + cluster.view.value.members.count {
+            it.deviceId != me && it.online && !it.status.draining && Role.INFERENCE_WORKER in it.roles
+        }
+        val singleKey = "${spec.id}|single"
+        val combinedKey = "${spec.id}|combined$phones"
+        val (ramTotal, _) = DeviceProbe.memInfoMb(context)
+        val tooBig = spec.ramMb > 0 && spec.ramMb > ramTotal * 0.6
+        suspend fun choose(next: String, why: String) {
+            if (sys.computeAuto == next) return
+            TLog.i("Compute", "auto: $next ($why)")
+            cluster.updateSystemConfig { it.copy(computeAuto = next) }
+        }
+        suspend fun record(key: String, tps: Float) {
+            TLog.i("Compute", "auto: measured $key = ${"%.2f".format(tps)} tok/s")
+            cluster.updateSystemConfig { it.copy(computeBench = it.computeBench + (key to tps)) }
+        }
+        when {
+            phones < 2 -> choose("single", "no other phone to share with")
+            tooBig && sys.computeAuto != "combined" -> choose("combined", "model needs ${spec.ramMb} MB, this phone has $ramTotal MB")
+            tooBig -> if (ls.rpc.size == phones && combinedKey !in sys.computeBench) record(combinedKey, llama.benchmark())
+            sys.computeAuto == "single" && ls.rpc.isEmpty() && singleKey !in sys.computeBench ->
+                record(singleKey, llama.benchmark())
+            sys.computeAuto == "single" && combinedKey !in sys.computeBench ->
+                choose("combined", "measuring $phones phones together")
+            // the combined start fell back to this phone alone: combined does not work with this set
+            sys.computeAuto == "combined" && ls.rpc.isEmpty() && combinedKey !in sys.computeBench -> record(combinedKey, 0f)
+            sys.computeAuto == "combined" && ls.rpc.size == phones && combinedKey !in sys.computeBench ->
+                record(combinedKey, llama.benchmark())
+            singleKey in sys.computeBench && combinedKey in sys.computeBench -> {
+                val single = sys.computeBench.getValue(singleKey)
+                val together = sys.computeBench.getValue(combinedKey)
+                // combined must be clearly faster to be worth the Wi-Fi traffic and the extra phone
+                if (together > single * 1.1f) choose("combined", "%.1f vs %.1f tok/s".format(together, single))
+                else choose("single", "%.1f vs %.1f tok/s together".format(single, together))
+            }
         }
     }
 

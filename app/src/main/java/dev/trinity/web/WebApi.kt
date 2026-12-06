@@ -57,7 +57,7 @@ class WebApi(private val rt: TrinityRuntime) {
                         sttModelId = b.optString("sttModelId", s.sttModelId).takeIf { ModelCatalog.byId(it)?.kind == ModelKind.STT } ?: s.sttModelId,
                         sttEngine = b.optString("sttEngine", s.sttEngine).takeIf { it in setOf("android", "whisper") } ?: s.sttEngine,
                         memoryEnabled = if (b.has("memoryEnabled")) b.getBoolean("memoryEnabled") else s.memoryEnabled,
-                        computeMode = b.optString("computeMode", s.computeMode).takeIf { it in setOf("single", "combined") } ?: s.computeMode,
+                        computeMode = b.optString("computeMode", s.computeMode).takeIf { it in setOf("auto", "single", "combined") } ?: s.computeMode,
                         searchUrl = b.optString("searchUrl", s.searchUrl).trim().takeIf { it.isEmpty() || it.startsWith("http") } ?: s.searchUrl,
                     ).let { sharedFrom(b, it) }
                 }
@@ -262,7 +262,8 @@ class WebApi(private val rt: TrinityRuntime) {
             })
             .put("system", JSONObject().put("version", s.version).put("assistantName", s.assistantName).put("personality", s.personality)
                 .put("language", s.language).put("voiceId", s.voiceId).put("wakeWord", s.wakeWord).put("llmModelId", s.llmModelId)
-                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds).put("eyeColor", String.format("#%06X", s.eyeColor and 0xFFFFFF)).put("eyeShape", s.eyeShape).put("animationSpeed", s.animationSpeed.toDouble()).put("standby", s.standby).put("standbyAfterSeconds", s.standbyAfterSeconds).put("nightMode", s.nightMode).put("updateChannel", s.updateChannel).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs).put("computeMode", s.computeMode)
+                .put("sttModelId", s.sttModelId).put("sttEngine", s.sttEngine).put("speechRate", s.speechRate.toDouble()).put("followUpSeconds", s.followUpSeconds).put("eyeColor", String.format("#%06X", s.eyeColor and 0xFFFFFF)).put("eyeShape", s.eyeShape).put("animationSpeed", s.animationSpeed.toDouble()).put("standby", s.standby).put("standbyAfterSeconds", s.standbyAfterSeconds).put("nightMode", s.nightMode).put("updateChannel", s.updateChannel).put("memoryEnabled", s.memoryEnabled).put("arbitrationWindowMs", s.arbitrationWindowMs).put("computeMode", s.computeMode).put("computeAuto", s.computeAuto)
+                .put("computeBench", JSONObject().apply { s.computeBench.forEach { (k, v) -> put(k, v.toDouble()) } })
                 .put("pinSet", s.webPinHash.isNotEmpty()))
             .put("cluster", JSONObject().put("paired", v.paired).put("systemName", v.systemName).put("term", v.term)
                 .put("coordinatorId", v.coordinatorId ?: "").put("connected", v.connected).put("lastEvent", v.lastEvent)

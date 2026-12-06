@@ -45,8 +45,15 @@ data class SystemConfig(
     val sharedSeeded: Boolean = false,
     /** Optional SearXNG instance for web research (JSON API); empty = DuckDuckGo, no key needed. */
     val searchUrl: String = "",
-    /** "single": each docked phone runs its own copy of the model; "combined": all phones compute one model together (llama.cpp RPC). */
-    val computeMode: String = "single",
+    /**
+     * "auto" (default): the coordinator measures one phone against all phones together and uses the faster;
+     * "single": each docked phone runs its own copy of the model; "combined": all phones compute one model together (llama.cpp RPC).
+     */
+    val computeMode: String = "auto",
+    /** What "auto" currently uses: "single" or "combined" (set by the coordinator). */
+    val computeAuto: String = "single",
+    /** Measured generation speed in tokens/s: "<model>|single" and "<model>|combined<N phones>". */
+    val computeBench: Map<String, Float> = emptyMap(),
 ) {
     companion object {
         const val DEFAULT_PERSONALITY =

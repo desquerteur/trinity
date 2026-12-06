@@ -56,6 +56,24 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
         ok
     }
 
+    /**
+     * Measures generation speed of the loaded model with a fixed prompt (tokens/s from llama-server's
+     * own timings); 0 if it fails. Used by compute mode "auto" to pick single vs combined.
+     */
+    fun benchmark(tokens: Int = 40): Float = runCatching {
+        val body = org.json.JSONObject()
+            .put("messages", org.json.JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "Write three sentences about the mountains in Austria.")))
+            .put("max_tokens", tokens).put("temperature", 0)
+        val c = java.net.URL("$baseUrl/chat/completions").openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 3000; c.readTimeout = 300_000
+        c.requestMethod = "POST"; c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val text = c.inputStream.bufferedReader().use { it.readText() }
+        c.disconnect()
+        org.json.JSONObject(text).optJSONObject("timings")?.optDouble("predicted_per_second", 0.0)?.toFloat() ?: 0f
+    }.onFailure { TLog.w(TAG, "benchmark failed: ${it.message}") }.getOrDefault(0f)
+
     suspend fun stop() = mutex.withLock {
         proc.stop()
         _state.value = State()

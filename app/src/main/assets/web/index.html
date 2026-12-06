@@ -149,7 +149,7 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
    <div><label>Language model (LLM)</label><select name="llmModelId"></select></div>
    <div><label>Whisper model (offline fallback)</label><select name="sttModelId"></select></div>
   </div>
-  <label>Compute</label><select name="computeMode"><option value="single">Each docked phone runs its own copy of the model</option><option value="combined">Combined: all docked phones compute one model together</option></select>
+  <label>Compute</label><select name="computeMode"><option value="auto">Auto: measure one phone vs. all phones together and use the faster (default)</option><option value="single">Each docked phone runs its own copy of the model</option><option value="combined">Combined: all docked phones compute one model together</option></select>
   <p class="dim small">Combined splits the model's layers across the phones' RAM (llama.cpp RPC over Wi-Fi), so a model too big for one phone fits. Switching reloads the model, which takes a few minutes.</p>
   <label>Speech recognition engine</label><select name="sttEngine"><option value="android">Android system recognizer (Google, live words) – default</option><option value="whisper">Whisper (local, offline)</option></select>
   <label>Voice (TTS, matching the system language)</label><select name="voiceId"></select>
@@ -367,7 +367,10 @@ function renderOverview(d,c){
  setHTML($('#ovLocal'),wu?'<a href="'+esc(wu)+'">'+esc(wu)+'</a>':'–');
  setHTML($('#ovWeb'),lu?'On a PC, Mac or iPhone also: <a href="'+esc(lu)+'">'+esc(lu)+'</a> <span class="dim">(Android can\'t open .local names)</span>':'');
  const head=(c.members||[]).find(m=>(m.status.rpcPeers||[]).length);
- const comp=head?' · Combined compute: one model on '+head.status.rpcPeers.length+' phones, '+(head.status.tokensPerSecond?head.status.tokensPerSecond.toFixed(1)+' tok/s':'speed not measured yet'):'';
+ const sy=S.system||{},b=sy.computeBench||{},mdl=sy.llmModelId||'';
+ const one=b[mdl+'|single'],tog=Object.keys(b).filter(k=>k.startsWith(mdl+'|combined')).map(k=>[k.slice((mdl+'|combined').length),b[k]]);
+ const meas=(one!=null?' one phone '+one.toFixed(1)+' tok/s':'')+tog.map(([n,v])=>' · '+n+' phones together '+(v>0?v.toFixed(1)+' tok/s':'failed')).join('');
+ const comp=' · Compute: '+(sy.computeMode==='auto'?'auto → ':'')+(head?'one model on '+head.status.rpcPeers.length+' phones':'each phone alone')+(meas?' (measured:'+meas+')':(sy.computeMode==='auto'?' (measuring…)':''));
  $('#ovCluster').textContent=c.paired?('System "'+(c.systemName||'')+'" · term '+(c.term??'–')+comp+(c.lastEvent?' · '+c.lastEvent:'')):'This phone is not paired into a system yet. Pair phones in the Trinity app.';
  const ms=(c.members||[]).slice().sort((a,b)=>(b.online-a.online)||String(a.name).localeCompare(b.name));
  setHTML($('#ovMembers'),ms.length?ms.map(m=>memberCard(m,c,d.deviceId)).join(''):'<div class="card dim">No devices reported yet.</div>');
@@ -397,7 +400,7 @@ function renderModels(sy){
   setOpts(f.elements.llmModelId,modelOpts('LLM'),sy.llmModelId);
   setOpts(f.elements.sttModelId,modelOpts('STT'),sy.sttModelId);
   f.elements.sttEngine.value=sy.sttEngine||'android';
-  f.elements.computeMode.value=sy.computeMode||'single';
+  f.elements.computeMode.value=sy.computeMode||'auto';
   setOpts(f.elements.voiceId,modelOpts('TTS',ttsFilt(sy)),sy.voiceId);
  }
  const dl={};(S.downloads||[]).forEach(x=>dl[x.id]=x);
