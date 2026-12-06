@@ -434,10 +434,11 @@ class TrinityRuntime(val context: Context) {
         suspend fun startLocal(spec: ModelSpec): Boolean {
             val file = ModelCatalog.localPath(context, spec)
             val requested = plan.policy.kvCacheProfile
-            var ok = llama.start(spec.id, file, cacheProfile = requested, publish = publish)
+            var ok = llama.start(spec.id, file, cacheProfile = requested,
+                disableReasoning = spec.disableReasoning, publish = publish)
             if (!ok && requested != KvCacheProfile.DEFAULT && publish {}) {
                 TLog.w("Compute", "KV profile ${requested.id} unavailable; retrying with default")
-                ok = llama.start(spec.id, file, publish = publish)
+                ok = llama.start(spec.id, file, disableReasoning = spec.disableReasoning, publish = publish)
             }
             if (ok) publish {
                 if (onDemandPolicy == plan.policy) onDemandUntil = now() + 120_000L
@@ -445,7 +446,13 @@ class TrinityRuntime(val context: Context) {
             }
             return ok
         }
-        if (!plan.split) return startLocal(plan.spec)
+        if (!plan.split) {
+            if (startLocal(plan.spec)) return true
+            if (!plan.spec.experimental || !publish {}) return false
+            val alternate = fittingModel(plan.spec, skipWanted = true) ?: return false
+            TLog.w("Compute", "experimental model unavailable; trying installed ${alternate.id}")
+            return startLocal(alternate)
+        }
         val members = cluster.view.value.members.associateBy { it.deviceId }
         // Probe only when starting a new process. Probing a serving one-client worker can get a
         // false negative; its advertised identity/eligibility remains part of the current plan.
@@ -465,7 +472,9 @@ class TrinityRuntime(val context: Context) {
             val remote = if (layers <= 1) 0
                 else Math.round(layers * remoteFree.toDouble() / (remoteFree + localFree)).toInt().coerceIn(1, layers - 1)
             TLog.i("Compute", "combined compute: $remote of $layers layers on ${workers.joinToString()} (free ${remoteFree} MB), rest here (free $localFree MB)")
-            if (llama.start(plan.spec.id, file, rpc = workers, remoteLayers = remote, publish = publish)) return true
+            if (llama.start(plan.spec.id, file, rpc = workers, remoteLayers = remote,
+                    disableReasoning = plan.spec.disableReasoning, publish = publish)
+            ) return true
         }
         // Publish failure/fallback only for this still-current plan, not for cancelled/stale RPC work.
         if (!publish { failedSplit = SplitFailure(plan, now() + 30_000L, workers.isNotEmpty()) }) return false
@@ -496,13 +505,14 @@ class TrinityRuntime(val context: Context) {
      * installed LLM that does (0.3.25: starting the 3B alone on a 3.6 GB phone got Trinity killed by
      * lmkd within seconds). Null when nothing fits.
      */
-    private fun fittingModel(wanted: ModelSpec): ModelSpec? {
+    private fun fittingModel(wanted: ModelSpec, skipWanted: Boolean = false): ModelSpec? {
         val (ramTotal, _) = DeviceProbe.memInfoMb(context)
         fun fits(s: ModelSpec) = s.ramMb <= 0 || s.ramMb <= ramTotal * 0.6
-        if (fits(wanted)) return wanted
+        if (!skipWanted && fits(wanted)) return wanted
         val alt = ModelCatalog.all
-            .filter { it.kind == wanted.kind && it.id != wanted.id && fits(it) && ModelCatalog.isInstalled(context, it) }
+            .filter { it.kind == wanted.kind && it.id != wanted.id && !it.experimental && fits(it) && ModelCatalog.isInstalled(context, it) }
             .maxByOrNull { it.ramMb }
+        if (skipWanted) return alt
         if (lastFitWarn != wanted.id) TLog.w("Compute", "${wanted.id} needs ${wanted.ramMb} MB, too big for this phone alone ($ramTotal MB): " +
             (alt?.let { "using ${it.id}" } ?: "no smaller model installed"))
         lastFitWarn = wanted.id

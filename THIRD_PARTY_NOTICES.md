@@ -27,6 +27,7 @@ It contains or links the following third-party components. Full licence texts ar
 |---|---|
 | Qwen2.5 0.5B / 1.5B Instruct GGUF | Apache-2.0 |
 | Qwen2.5 3B Instruct GGUF | Qwen Research License |
+| [Qwen3.5 2B](https://huggingface.co/Qwen/Qwen3.5-2B) / [Unsloth Q4_K_M conversion](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae) | Apache-2.0 |
 | Whisper base / small (ggml) | MIT (OpenAI) |
 | Piper voices kerstin, ramona, thorsten, amy, lessac, ryan | see `MODEL_CARD` in each voice archive (rhasspy/piper-voices) |
 

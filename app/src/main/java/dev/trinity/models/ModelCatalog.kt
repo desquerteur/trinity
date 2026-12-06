@@ -26,6 +26,10 @@ data class ModelSpec(
     val voiceGender: String = "",
     /** Added by the user (system setting), not part of the built-in catalog. */
     val custom: Boolean = false,
+    /** Requires explicit selection; not an automatic substitute for another model. */
+    val experimental: Boolean = false,
+    /** Voice-oriented chat template option for pinned models that support it. */
+    val disableReasoning: Boolean = false,
 ) {
     /** File name on disk; custom models are prefixed so two URLs with the same name never collide. */
     val fileName: String get() = if (custom) "custom-$id-" + url.substringAfterLast('/').substringBefore('?').ifBlank { "model.bin" } else url.substringAfterLast('/')
@@ -66,6 +70,12 @@ object ModelCatalog {
             "qwen2.5-3b-instruct-q4_k_m", ModelKind.LLM, "Qwen2.5 3B Instruct (Q4_K_M) - 6 GB+ phones",
             "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
             2104932768, "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d", "Qwen Research License", ramMb = 2900,
+        ),
+        ModelSpec(
+            "qwen3.5-2b-q4_k_m", ModelKind.LLM, "Qwen3.5 2B (Q4_K_M) - experimental",
+            "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
+            1280835840, "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", "Apache-2.0",
+            ramMb = 2050, experimental = true, disableReasoning = true,
         ),
         // ---------- STT (whisper.cpp ggml) ----------
         ModelSpec(

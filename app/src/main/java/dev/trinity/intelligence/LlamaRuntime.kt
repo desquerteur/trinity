@@ -60,6 +60,7 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
         rpc: List<String> = emptyList(),
         remoteLayers: Int = 0,
         cacheProfile: KvCacheProfile = KvCacheProfile.DEFAULT,
+        disableReasoning: Boolean = false,
         publish: (() -> Unit) -> Boolean,
     ): Boolean = mutex.withLock {
         val profile = if (rpc.isEmpty()) cacheProfile else KvCacheProfile.DEFAULT
@@ -75,6 +76,7 @@ class LlamaRuntime(private val context: Context, scope: CoroutineScope) {
             )
             if (rpc.isNotEmpty()) args += listOf("--rpc", rpc.joinToString(","), "-ngl", (if (remoteLayers > 0) remoteLayers else 99).toString())
             args += profile.args(DeviceProbe.cpuVariant, split = rpc.isNotEmpty())
+            if (disableReasoning) args += listOf("--reasoning", "off")
             currentCoroutineContext().ensureActive()
             proc.start(args) { line ->
                 KV_BUFFER.find(line)?.groupValues?.getOrNull(1)?.let { mb ->
