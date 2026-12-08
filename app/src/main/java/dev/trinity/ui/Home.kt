@@ -127,6 +127,8 @@ fun Home(onNavigate: (String) -> Unit) {
     val still = remember { reducedMotion(context) }
     // a timer starts ringing: he jumps (startle), then keeps the wide-awake alert face
     LaunchedEffect(voice.state) { if (voice.state == EyeState.ALERT) face.startle() }
+    // a ringing timer always wins over the menu, so its board and Stop button are never hidden
+    LaunchedEffect(ringing?.id) { if (ringing != null) menu = false }
 
     val active = voice.state !in setOf(EyeState.IDLE, EyeState.SLEEPING, EyeState.MUTED, EyeState.DISCONNECTED)
     val idleFor = now - maxOf(rt.voice.lastInteraction, lastTouch) // touching the face keeps it awake
@@ -233,7 +235,8 @@ fun Home(onNavigate: (String) -> Unit) {
         // Clock standby uses Orbit, landscape Split, portrait Poster; black standby shows nothing.
         val de = cfg.system.language != "en"
         val clockStandby = standby && cfg.system.standby.startsWith("clock")
-        val blackStandby = standby && cfg.system.standby == "black"
+        // a ringing timer is never hidden, even in black standby
+        val blackStandby = standby && ringing == null && cfg.system.standby == "black"
         val timerView = when { clockStandby -> TimerView.ORBIT; maxWidth > maxHeight -> TimerView.SPLIT; else -> TimerView.POSTER }
         val timerScale = if (minOf(maxWidth, maxHeight) >= 600.dp) TabletScale else PhoneScale
         val timerPalette = if (night) TimerDim else TimerNormal
@@ -317,7 +320,8 @@ fun Home(onNavigate: (String) -> Unit) {
         ) {
             // while something rings the timer board owns the text, so the spoken caption stays hidden
             if (active && voice.caption.isNotBlank() && ringing == null) Text(voice.caption, color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 3)
-            val pending = downloads.values.filter { it.phase != "done" }
+            // while something rings, download status gives way so it cannot cover or steal the Stop button
+            val pending = if (ringing != null) emptyList() else downloads.values.filter { it.phase != "done" }
             pending.forEach { d ->
                 val title = ModelCatalog.byId(d.id)?.title ?: d.id
                 if (d.phase == "error" || d.phase == "waiting") {

@@ -85,8 +85,8 @@ three arrangements that each have a home. This section is the single source of t
 colour, size, font and motion value; `docs/timer-concepts/preview.js` and `preview.css` draw it to
 scale, `docs/timer-concepts/compose-proposal.patch` ports it to Compose, and
 `node --test docs/timer-concepts/preview.test.cjs` fails when any of the three drifts from the
-tables below. Status: designed and checked in the browser preview; **not yet in the app** and not
-yet gated on a phone or tablet (see the README in `docs/timer-concepts/`).
+tables below. Status: designed and checked in the browser preview, implemented in the app
+(`app/src/main/java/dev/trinity/ui/TimerBoard.kt`, JVM-tested), not yet gated on a phone or tablet (see the README in `docs/timer-concepts/`).
 
 ### Principles
 
