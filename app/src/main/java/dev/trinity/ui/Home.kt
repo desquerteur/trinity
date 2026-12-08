@@ -1,5 +1,9 @@
 package dev.trinity.ui
 
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -7,10 +11,15 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -21,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -31,15 +41,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.trinity.TrinityApp
@@ -104,6 +119,12 @@ fun Home(onNavigate: (String) -> Unit) {
     LaunchedEffect(face) { rt.voice.status.collect { face.micLevel = it.micLevel } }
     LaunchedEffect(face) { rt.tts.level.collect { face.ttsLevel = it } }
     val timers by rt.timers.items.collectAsState()
+    val ringing by rt.timers.ringing.collectAsState()
+    // Where the eyes are drawn, in pixels. A timer view can move them into a part of the screen;
+    // the gesture loop below reads the same frame, so touch and drawing always agree.
+    val eyeFrame = remember { mutableStateOf(Rect.Zero) }
+    val context = LocalContext.current
+    val still = remember { reducedMotion(context) }
     // a timer starts ringing: he jumps (startle), then keeps the wide-awake alert face
     LaunchedEffect(voice.state) { if (voice.state == EyeState.ALERT) face.startle() }
 
@@ -129,7 +150,7 @@ fun Home(onNavigate: (String) -> Unit) {
         }
     }
 
-    Box(
+    BoxWithConstraints(
         Modifier.fillMaxSize().background(Color.Black)
             .semantics {
                 onClick(label = "Talk or stop") { talkOrStop(); true }
@@ -144,9 +165,10 @@ fun Home(onNavigate: (String) -> Unit) {
                     val down = awaitFirstDown()
                     lastTouch = System.currentTimeMillis()
                     val live = faceLive
-                    layout.set(size.width.toFloat(), size.height.toFloat(), eyeShape)
-                    val downZone = if (live) layout.zoneAt(down.position.x, down.position.y) else FaceZone.REST
-                    if (live) face.touchDown(layout.faceX(down.position.x), layout.faceY(down.position.y), downZone, down.uptimeMillis)
+                    val frame = eyeFrame.value.takeIf { !it.isEmpty } ?: Rect(0f, 0f, size.width.toFloat(), size.height.toFloat())
+                    layout.set(frame.width, frame.height, eyeShape)
+                    val downZone = if (live) layout.zoneAt(down.position.x - frame.left, down.position.y - frame.top) else FaceZone.REST
+                    if (live) face.touchDown(layout.faceX(down.position.x - frame.left), layout.faceY(down.position.y - frame.top), downZone, down.uptimeMillis)
                     var last = down.uptimeMillis
                     var moved = false
                     var held = 0 // 0 = not yet, 1 = long press shown as curiosity, 2 = menu opened
@@ -178,7 +200,9 @@ fun Home(onNavigate: (String) -> Unit) {
                         if (!moved && (change.position - down.position).getDistance() > slop) moved = true
                         if (live) {
                             val p = change.position
-                            face.touchMove(layout.faceX(p.x), layout.faceY(p.y), layout.zoneAt(p.x, p.y), change.uptimeMillis, moved)
+                            val x = p.x - frame.left
+                            val y = p.y - frame.top
+                            face.touchMove(layout.faceX(x), layout.faceY(y), layout.zoneAt(x, y), change.uptimeMillis, moved)
                         }
                         if (moved) change.consume()
                     }
@@ -205,34 +229,77 @@ fun Home(onNavigate: (String) -> Unit) {
                 }
             }
     ) {
+        // Timer views (style.md, "Timer views"): a countdown or an alert borrows space from the face.
+        // Clock standby uses Orbit, landscape Split, portrait Poster; black standby shows nothing.
+        val de = cfg.system.language != "en"
+        val clockStandby = standby && cfg.system.standby.startsWith("clock")
+        val blackStandby = standby && cfg.system.standby == "black"
+        val timerView = when { clockStandby -> TimerView.ORBIT; maxWidth > maxHeight -> TimerView.SPLIT; else -> TimerView.POSTER }
+        val timerScale = if (minOf(maxWidth, maxHeight) >= 600.dp) TabletScale else PhoneScale
+        val timerPalette = if (night) TimerDim else TimerNormal
+        val density = LocalDensity.current
+        val textScale = density.fontScale.coerceIn(1f, TimerMetrics.fontScaleMax)
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val direction = LocalLayoutDirection.current
+        val scene = if (blackStandby) null else timerScene(timers, ringing, now, de)
+        val plan = scene?.let {
+            timerPlan(
+                timerView, timerScale, maxWidth.value, maxHeight.value, it, clockStandby, eyeRatio(cfg.system.eyeShape),
+                floatArrayOf(
+                    safe.calculateLeftPadding(direction).value, safe.calculateTopPadding().value,
+                    safe.calculateRightPadding(direction).value, safe.calculateBottomPadding().value,
+                ),
+                // a spoken caption needs the bottom of the screen; the queue gives way first
+                if (active && voice.caption.isNotBlank() && ringing == null) TimerMetrics.captionReserve else TimerMetrics.reserve,
+                textScale,
+            )
+        }
+        // The eyes move into their frame on the expression spring (stiffness 200, damping 0.62).
+        val frameSpec: AnimationSpec<Float> = if (still) snap() else spring(dampingRatio = 0.62f, stiffness = 200f)
+        val frameX by animateFloatAsState(plan?.face?.x ?: 0f, frameSpec, label = "eyeFrameX")
+        val frameY by animateFloatAsState(plan?.face?.y ?: 0f, frameSpec, label = "eyeFrameY")
+        val frameW by animateFloatAsState(plan?.face?.w ?: maxWidth.value, frameSpec, label = "eyeFrameW")
+        val frameH by animateFloatAsState(plan?.face?.h ?: maxHeight.value, frameSpec, label = "eyeFrameH")
+        SideEffect {
+            eyeFrame.value = with(density) { Rect(frameX.dp.toPx(), frameY.dp.toPx(), (frameX + frameW).dp.toPx(), (frameY + frameH).dp.toPx()) }
+        }
+
         if (showEyes) {
             Eyes(
-                face, shownState, Color(cfg.system.eyeColor), Modifier.fillMaxSize(),
+                face, shownState, Color(cfg.system.eyeColor), Modifier.absoluteOffset(frameX.dp, frameY.dp).size(frameW.dp, frameH.dp),
                 brightness = cfg.brightness * (if (night) 0.5f else 1f), speed = cfg.system.animationSpeed, shape = cfg.system.eyeShape,
                 dim = standby && cfg.system.standby == "eyes_dim",
             )
         }
-        if (standby && cfg.system.standby.startsWith("clock")) {
+        if (clockStandby && plan == null) {
             // OLED burn-in protection: the clock drifts slowly across the screen
             val shift = ((now / 60000) % 7).toInt() - 3
             Column(Modifier.align(Alignment.Center).padding(start = (shift * 6).coerceAtLeast(0).dp, top = (shift * -5).coerceAtLeast(0).dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)), color = Color(cfg.system.eyeColor).copy(alpha = if (night) 0.35f else 0.8f), fontSize = 88.sp)
                 if (cfg.system.standby == "clock_date") Text(SimpleDateFormat("EEEE, d. MMMM", Locale.getDefault()).format(Date(now)), color = TextDim, fontSize = 18.sp)
+                // only alarms and reminders are set: one quiet line under the clock
+                if (timers.isNotEmpty()) Text(timerQuietLine(timers, now, de), color = timerPalette.muted, fontSize = timerScale.label.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
-        // running timers, alarms and reminders: a small countdown at the top (also on the standby clock)
-        if (timers.isNotEmpty() && !menu) {
-            val de = cfg.system.language != "en"
-            Column(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                timers.take(3).forEach { t ->
-                    Text(
-                        dev.trinity.timers.TimerText.chip(t, now, de),
-                        color = Color(cfg.system.eyeColor).copy(alpha = if (standby || night) 0.45f else 0.8f),
-                        fontSize = if (t.kind == "timer") 18.sp else 14.sp, maxLines = 1,
-                    )
-                }
+        if (plan != null && scene != null && !menu) {
+            // A countdown or an alert: the timer board. In standby it drifts a little once a minute against burn-in.
+            val drift = if (standby) ((now / 60000) % 7).toInt() - 3 else 0
+            Box(Modifier.fillMaxSize().absoluteOffset((drift * TimerMetrics.driftX / 3f).dp, (drift * -TimerMetrics.driftY / 3f).dp)) {
+                TimerBoard(
+                    timerView, plan, scene, timerScale, timerPalette, now, de, textScale, animate = !still && !night,
+                    clock = if (clockStandby) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)) else null,
+                    // Stop ends the alert and nothing else; the button consumes its tap, so it never talks or pokes.
+                    onStop = { if (!rt.timers.stopRinging()) rt.voice.interrupt() },
+                )
             }
+        } else if (timers.isNotEmpty() && !menu && !blackStandby && !clockStandby) {
+            // Only alarms and reminders are set: the face stays the face, with one quiet line at the top.
+            Text(
+                timerQuietLine(timers, now, de),
+                Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = timerScale.inset.dp, start = timerScale.inset.dp, end = timerScale.inset.dp),
+                color = timerPalette.muted, fontSize = timerScale.label.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
 
         // microphone indicator (always visible): cyan = listening for wake word, white = recording, grey = muted
@@ -248,7 +315,8 @@ fun Home(onNavigate: (String) -> Unit) {
             Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 32.dp, start = 24.dp, end = 24.dp).widthIn(max = 640.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (active && voice.caption.isNotBlank()) Text(voice.caption, color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 3)
+            // while something rings the timer board owns the text, so the spoken caption stays hidden
+            if (active && voice.caption.isNotBlank() && ringing == null) Text(voice.caption, color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 3)
             val pending = downloads.values.filter { it.phase != "done" }
             pending.forEach { d ->
                 val title = ModelCatalog.byId(d.id)?.title ?: d.id
