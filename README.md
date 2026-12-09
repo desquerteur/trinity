@@ -7,6 +7,14 @@ assistant: an open alternative to Alexa and Google Home. Every phone runs the sa
 same animated eyes and speaks as the same personality with a shared conversation. Wake word, speech
 recognition, the language model and the voice all run on the phones themselves.
 
+## Built with the community
+
+Trinity is built **with and for its community**. Bring your ideas, bugs, real-world needs
+and contributions to our [existing GitHub issues](https://github.com/desquerteur/trinity/issues)
+and [pull requests](https://github.com/desquerteur/trinity/pulls). Your feedback and everyday
+use cases help shape what we build next. We review proposals together with the community;
+not every suggestion is promised a release. See [CONTRIBUTING.md](CONTRIBUTING.md) to take part.
+
 > Status: **0.1.1 – MVP with in-app updates.** See [What works](#what-works-in-01x) and
 > [docs/TESTING.md](docs/TESTING.md) for what is verified on real hardware.
 

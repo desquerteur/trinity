@@ -196,7 +196,11 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SecondaryButton("Cancel") { confirm = false }
             }
         }
-        Section("About") {
+        Section(if (sys.language == "de") "Über Trinity" else "About") {
+            Hint(if (sys.language == "de")
+                "Trinity entsteht mit und für die Community. Ideen, Feedback und Erfahrungen aus dem Alltag gestalten die Entwicklung mit. Fehlerberichte und Beiträge sind willkommen: github.com/desquerteur/trinity/issues. Nicht jeder Vorschlag wird umgesetzt."
+            else
+                "Trinity is built with and for its community. Ideas, feedback and everyday use cases help shape development. Bugs and contributions are welcome: github.com/desquerteur/trinity/issues. Not every suggestion will be built.")
             Hint("Trinity ${BuildConfig.VERSION_NAME} · GPL-3.0-or-later. Built on llama.cpp, whisper.cpp, Piper voices (via sherpa-onnx and piper-phonemize/espeak-ng), microWakeWord (code from Ava), ideas and code from DistAI. Full notices: THIRD_PARTY_NOTICES.md in the repository.")
         }
     }
