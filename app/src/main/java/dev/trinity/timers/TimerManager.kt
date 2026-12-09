@@ -49,6 +49,7 @@ class TimerManager(
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<TimerItem>> = _items
     private val _ringing = MutableStateFlow<TimerItem?>(null)
+    private val rings = RingQueue<TimerItem> { it.id } // guarded by lock
     /** The item ringing right now, if any. */
     val ringing: StateFlow<TimerItem?> = _ringing
 
@@ -227,19 +228,21 @@ class TimerManager(
     private suspend fun ring(item: TimerItem) {
         val text = TimerText.ring(item, de)
         val wake = wakeScreen()
-        _ringing.value = item
+        synchronized(lock) { _ringing.value = rings.start(item) }
         notifyRing(item, text)
         try {
             ringer?.invoke(item, text) ?: delay(5000)
         } catch (t: Throwable) {
             TLog.e(TAG, "ring", t)
         } finally {
-            _ringing.value = null
+            // an overlapping ring that is still sounding stays shown, with its Stop button
+            val still = synchronized(lock) { rings.end(item.id).also { _ringing.value = it } }
             // the ring is over here (stopped or timed out): over everywhere
             val at = System.currentTimeMillis()
             synchronized(lock) { gone[item.id] = maxOf(gone[item.id] ?: 0L, at); save() }
             send(emptyList(), mapOf(item.id to at))
-            runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
+            if (still != null) notifyRing(still, TimerText.ring(still, de))
+            else runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
             runCatching { if (wake?.isHeld == true) wake.release() }
             TLog.i(TAG, "ring of ${item.id} ended")
         }
