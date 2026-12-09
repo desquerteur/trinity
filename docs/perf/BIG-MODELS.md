@@ -399,3 +399,55 @@ Trinity was force-stopped and both USB forwards were removed.
 Raw local results: `build/s20fe-0340/llm-bench.json`,
 `llm-no-think.json`, `llm-smollm3-warm.json` and the two
 `*-capabilities.txt` files in the same directory.
+
+### Galaxy S20 FE OpenCL smoke test · 9 December 2026
+
+Used the same Android 13 S20 FE from an ADB shell, without starting
+Trinity. The CPU control was the signed v0.3.40 v82 binary. The lab
+OpenCL server was built from a clean archive of upstream llama.cpp
+`0a069810e605f3d5486bfea489164dba46647614`, using NDK r29, OpenCL
+target 2.0, and no RPC or Vulkan. Its link-only interface was generated
+from Khronos OpenCL-Headers `4ea6df132107e3b4b9407f903204b5522fdffcd6`.
+The interface was **not** put on the phone: the binary loaded the
+handset's actual Qualcomm driver.
+
+Both trials used the same hash-verified Qwen2.5 0.5B Q4_K_M GGUF,
+2,048 context, four CPU threads, one slot and Flash Attention off.
+Requests were streamed over USB loopback with a fixed Vienna prompt,
+40-token cap, temperature 0, seed 123 and prompt caching off. The
+first CPU run set produced identical text in all three
+requests: 43.18 / 48.42 / 48.58 tok/s, median first text 0.383 s.
+
+With Adreno-specific kernels enabled, the server enumerated the GPU,
+but stopped during model loading before it could serve a request.
+The handset's OpenCL compiler rejected
+`dot_acc_sat_4x8packed_ss_int` (compile error `-11`, line 39).
+That error matches the source call in
+`gemm_noshuffle_q3_k_q8_1_dp4a.cl`. An independent extension query
+found `cl_qcom_dot_product8`, but not `cl_khr_integer_dot_product`.
+Detecting a working OpenCL driver was not enough for this optimized
+backend to start. That attempt produced no GPU throughput result.
+
+Rebuilding the same lab source with
+`GGML_OPENCL_USE_ADRENO_KERNELS=OFF` and
+`GGML_OPENCL_USE_ADRENO_BIN_KERNELS=OFF` let the non-specialized
+backend start. The log shows **1/25 layers offloaded** (the output
+layer; no repeating layer), **137.95 MiB** of OpenCL model
+buffers, and **0.58 MiB** of OpenCL compute buffers.
+
+| Mode, same follow-up session | Ready from launch | Median first text | Median decode | Median request wall time |
+| --- | ---: | ---: | ---: | ---: |
+| Signed CPU control, no offload | 1.36 s | 0.387 s | 42.02 tok/s | 1.30 s |
+| Generic OpenCL, output layer only | 13.85 s | 0.436 s | 15.11 tok/s | 3.03 s |
+
+All six responses in the follow-up were byte-identical. The generic
+OpenCL path works **in the ADB shell** but this one-layer setup
+decoded about 64% slower than the CPU control. Keep the shipped
+runtime on CPU. This is not a full-offload benchmark, a test of
+OpenCL access in the app sandbox, or a recommendation about GPU
+performance on other phones.
+
+Removed both temporary lab runs' files, processes and USB forwards.
+No changes to the APK, Android settings, installed Trinity or Home.
+Raw local evidence: `build/opencl-s20fe/adreno-run/` and
+`build/opencl-s20fe/generic-run/`.
