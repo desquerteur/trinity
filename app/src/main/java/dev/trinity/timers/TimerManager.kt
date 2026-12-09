@@ -16,7 +16,11 @@ import dev.trinity.TrinityApp
 import dev.trinity.core.TLog
 import dev.trinity.service.TrinityService
 import dev.trinity.ui.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,7 +53,8 @@ class TimerManager(
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<TimerItem>> = _items
     private val _ringing = MutableStateFlow<TimerItem?>(null)
-    private val rings = RingQueue<TimerItem> { it.id } // guarded by lock
+    private val rings = RingQueue()
+    private var ringJob: Job? = null // guarded by lock; Stop is latched even before audio starts
     /** The item ringing right now, if any. */
     val ringing: StateFlow<TimerItem?> = _ringing
 
@@ -85,7 +90,12 @@ class TimerManager(
         }
         removed.forEach { disarm(it); TLog.i(TAG, "${it.kind} ${it.id} deleted on another phone") }
         added.forEach { arm(it); TLog.i(TAG, "${it.kind} ${it.id} set on another phone") }
-        _ringing.value?.let { r -> if (synchronized(lock) { r.id in gone }) { TLog.i(TAG, "ring of ${r.id} stopped on another phone"); stopper?.invoke() } }
+        // Check identity and request Stop under the same lock as active-item handovers.
+        synchronized(lock) {
+            _ringing.value?.let { r ->
+                if (r.id in gone) { TLog.i(TAG, "ring of ${r.id} stopped on another phone"); stopRinging() }
+            }
+        }
     }
 
     /** Sends everything this phone knows (after a reconnect: what changed while it was offline). */
@@ -212,7 +222,14 @@ class TimerManager(
 
     fun cancelAll() = _items.value.forEach { cancel(it.id) }
 
-    fun stopRinging(): Boolean = stopper?.invoke() ?: false
+    fun stopRinging(): Boolean = synchronized(lock) {
+        val job = ringJob
+        if (job != null) {
+            job.cancel()
+            stopper?.invoke()
+            true
+        } else stopper?.invoke() ?: false
+    }
 
     /** Rings [id] now (alarm, ticker or notification); does nothing if it already rang or was cancelled. */
     fun fire(id: String) {
@@ -227,24 +244,42 @@ class TimerManager(
 
     private suspend fun ring(item: TimerItem) {
         val text = TimerText.ring(item, de)
-        val wake = wakeScreen()
-        synchronized(lock) { _ringing.value = rings.start(item) }
-        notifyRing(item, text)
+        var wake: PowerManager.WakeLock? = null
         try {
-            ringer?.invoke(item, text) ?: delay(5000)
-        } catch (t: Throwable) {
+            rings.ring(
+                // A timer stopped on another phone while waiting must not wake or ring here later.
+                admit = { job ->
+                    synchronized(lock) {
+                        if (item.id in gone) false else { ringJob = job; _ringing.value = item; true }
+                    }
+                },
+                play = {
+                    wake = wakeScreen()
+                    notifyRing(item, text)
+                    currentCoroutineContext().ensureActive()
+                    ringer?.invoke(item, text) ?: delay(5000)
+                },
+                finish = {
+                    try {
+                        val at = System.currentTimeMillis()
+                        synchronized(lock) {
+                            _ringing.value = null
+                            ringJob = null
+                            runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
+                            gone[item.id] = maxOf(gone[item.id] ?: 0L, at)
+                            save()
+                        }
+                        send(emptyList(), mapOf(item.id to at))
+                    } finally {
+                        runCatching { if (wake?.isHeld == true) wake?.release() }
+                        TLog.i(TAG, "ring of ${item.id} ended")
+                    }
+                },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             TLog.e(TAG, "ring", t)
-        } finally {
-            // an overlapping ring that is still sounding stays shown, with its Stop button
-            val still = synchronized(lock) { rings.end(item.id).also { _ringing.value = it } }
-            // the ring is over here (stopped or timed out): over everywhere
-            val at = System.currentTimeMillis()
-            synchronized(lock) { gone[item.id] = maxOf(gone[item.id] ?: 0L, at); save() }
-            send(emptyList(), mapOf(item.id to at))
-            if (still != null) notifyRing(still, TimerText.ring(still, de))
-            else runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
-            runCatching { if (wake?.isHeld == true) wake.release() }
-            TLog.i(TAG, "ring of ${item.id} ended")
         }
     }
 
