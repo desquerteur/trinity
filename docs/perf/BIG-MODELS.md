@@ -334,3 +334,68 @@ Next isolated experiment, after an eligible phone is reachable and quiet:
 Pinned primary sources: [Vulkan initialization](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/ggml/src/ggml-vulkan/ggml-vulkan.cpp),
 [shader targets](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp),
 [OpenCL filter](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/ggml/src/ggml-opencl/ggml-opencl.cpp).
+
+### Galaxy S20 FE CPU benchmark · Trinity 0.3.40
+
+9 December 2026, Galaxy S20 FE (SM-G780G), Android 13, SM8250, 5,628 MiB
+reported RAM. Signed APK code 49, source `05aa1290`. The shipped v82 CPU
+server ran with four threads, 4,096 context, one slot and the default KV
+profile. The one-member QA system was muted with follow-up off. No RPC,
+GPU offload, ASR or TTS participated in these timings.
+
+The 1.5B and 2B came from Trinity's catalog downloads. The 3B was imported
+through Trinity's web API; the local copy matched the SHA-256 of
+[ggml-org's pinned Q4_K_M artifact](https://huggingface.co/ggml-org/SmolLM3-3B-GGUF/blob/4965cb60b150737b68a0408c36aeefb65078f894/SmolLM3-Q4_K_M.gguf).
+The short control used three USB-loopback requests with the same Austria
+prompt as the A51, a 40-token cap, temperature 0, seed 123, and request
+prompt caching off. Different models apply different chat templates.
+
+| Model (all Q4_K_M) | Median raw decode | Median prefill | Median wall time | Final text |
+| --- | ---: | ---: | ---: | --- |
+| Qwen2.5 1.5B Instruct | 24.76 tok/s | 0.46 s | 2.06 s | 3/3 |
+| Qwen3.5 2B | 17.14 tok/s | 0.35 s | 2.65 s | 3/3 |
+| SmolLM3 3B, default template | 11.18 tok/s | 6.94 s | 10.44 s | 0/3; reasoning only |
+| SmolLM3 3B, system `/no_think` | 12.56 tok/s | 2.10 s | 5.23 s | 3/3 |
+
+On-disk models reached ready after 4.97 s from enabling the 1.5B worker,
+6.61 s after selecting 2B, and 12.92 s after selecting 3B in the first
+series. The 2B returned final text on all three 128-token German
+requests at 16.84–17.03 tok/s. SmolLM3's default template returned
+only reasoning on all three corresponding 128-token requests. The
+[model author's documented system instruction](https://huggingface.co/HuggingFaceTB/SmolLM3-3B)
+`/no_think` reduced the rendered short prompt from 257 to 77 tokens.
+
+Both models also worked through Trinity's ordinary silent web-chat route:
+the 2B returned the expected answer to a short German question in 3.13 s,
+and the 3B returned it in 4.99 s with `/no_think` temporarily added to the
+QA system personality. Both replies were reported as local. This is a
+routing smoke test, not a quality evaluation.
+
+The 3B is the largest model tested above both 5 and 2 tok/s on this S20
+FE **with its non-thinking prompt**. Keep the 2B as the lower-latency
+candidate; neither result changes defaults or validates the original
+A51/A05s pair. Decode is not first audio or time to answer, and none of
+these short requests proves long-session stability.
+
+In a separate warm run, six consecutive 128-token German requests with
+`/no_think` returned final text at 10.71–11.94 tok/s (median 11.50)
+over 88.4 s of request wall time. Reported available RAM stayed above
+1,520 MiB in those samples, and battery temperature went from 35.6 to
+37.3 °C. This is a short warm run, not a long thermal soak.
+
+Standalone driver probes on the same handset found an Adreno 650.
+Vulkan exposed loader 1.3.0 but physical API 1.1.128, with a compute
+queue and `storageBuffer16BitAccess`. That does not clear the
+physical-API gate above. The shell's Qualcomm OpenCL library reported
+OpenCL C 2.0, FP16 and subgroups, making OpenCL the next S20 FE
+candidate for an isolated backend smoke test. These are driver
+queries, not GPU inference or proof that an Android app can load the
+vendor library.
+
+The original 1.5B selection, personality, memory setting and
+compute-off roles were restored. The temporary 3B import and the
+probe files were removed. The stock 1.5B/2B downloads remain cached.
+Trinity was force-stopped and both USB forwards were removed.
+Raw local results: `build/s20fe-0340/llm-bench.json`,
+`llm-no-think.json`, `llm-smollm3-warm.json` and the two
+`*-capabilities.txt` files in the same directory.
