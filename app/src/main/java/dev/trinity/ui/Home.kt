@@ -7,6 +7,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -346,9 +348,10 @@ private fun Menu(onClose: () -> Unit, onNavigate: (String) -> Unit) {
     val rt = TrinityApp.runtime
     val cfg by rt.store.config.collectAsState()
     val view by rt.cluster.view.collectAsState()
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)).combinedClickableNoRipple(onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)).combinedClickableNoRipple(onClose).safeDrawingPadding().padding(12.dp)) {
+        // Scrolls when the screen is short (phones in landscape) so the lower rows stay reachable.
         Column(
-            Modifier.align(Alignment.Center).background(Surface1, RoundedCornerShape(20.dp)).padding(20.dp).widthIn(min = 260.dp, max = 420.dp),
+            Modifier.align(Alignment.Center).background(Surface1, RoundedCornerShape(20.dp)).verticalScroll(rememberScrollState()).padding(20.dp).widthIn(min = 260.dp, max = 420.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(cfg.system.assistantName, color = Color.White, fontSize = 22.sp)
