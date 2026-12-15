@@ -77,7 +77,7 @@ class TrinityRuntime(val context: Context) {
     val web = dev.trinity.web.WebApi(this)
     private val mdns = dev.trinity.cluster.MdnsResponder(
         hostName = { dev.trinity.web.WebApi.LOCAL_NAME },
-        active = { cluster.view.value.isCoordinator },
+        active = { cluster.listening && cluster.view.value.isCoordinator },
         addresses = { net.state.value.lanAddresses.ifEmpty { DeviceProbe.ipv4Addresses() } },
     )
 

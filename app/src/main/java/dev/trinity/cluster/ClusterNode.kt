@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +49,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import io.ktor.client.engine.cio.CIO as ClientCIO
 import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
@@ -90,7 +92,10 @@ class ClusterNode(
     /** Web UI and its JSON API, mounted on the same server (set by the runtime before [start]). */
     var extraRoutes: io.ktor.server.routing.Routing.() -> Unit = {}
 
-    private var server: EmbeddedServer<*, *>? = null
+    @Volatile private var server: EmbeddedServer<*, *>? = null
+    @Volatile private var listenerFailed = AtomicBoolean()
+    val listening get() = server != null && !listenerFailed.get()
+    private var reportedUnavailable = false
     private var server80: EmbeddedServer<*, *>? = null
     /** Port the web UI is reachable on without a port suffix (80) if Android allowed binding it. */
     @Volatile var port80 = false; private set
@@ -133,23 +138,28 @@ class ClusterNode(
 
     // ===================================================================== lifecycle
 
+    @Synchronized
     fun start() {
-        if (server == null) startServer()
         discovery.startDiscovery()
         reloadIdentity()
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) { mainLoop() }
     }
 
+    @Synchronized
     fun stop() {
         loopJob?.cancel()
         scope.launch { upstream?.send(Msg.Bye(store.current.deviceId, "stopped")) }
-        server?.stop(500, 1000)
+        stopServers()
+        discovery.stop()
+    }
+
+    private fun stopServers() {
+        runCatching { server?.stop(500, 1000) }.onFailure { TLog.w(TAG, "cluster shutdown", it) }
         server = null
-        server80?.stop(200, 500)
+        runCatching { server80?.stop(200, 500) }.onFailure { TLog.w(TAG, "web shutdown", it) }
         server80 = null
         port80 = false
-        discovery.stop()
     }
 
     /** Seals a secret with the system key so it can be part of the shared settings. */
@@ -284,9 +294,38 @@ class ClusterNode(
 
     // ===================================================================== server
 
+    // Owned by the IO loop. A cancelled loop must never rebind after stop or a new start.
+    @Synchronized
+    private fun ensureListener(owner: Job): Boolean {
+        if (!owner.isActive) return false
+        if (!listening) {
+            discovery.unadvertise()
+            stopServers()
+            startServer()
+        }
+        if (!listening) return false
+        advertise()
+        return true
+    }
+
     private fun startServer() {
-        val guard = kotlinx.coroutines.CoroutineExceptionHandler { _, t -> TLog.e(TAG, "cluster server error: ${t.message}"); server = null }
-        server = guardedServer(CLUSTER_PORT, guard) { module() }
+        // A busy port can throw from CIO.start itself (including a wrapped cancellation),
+        // not just from its child coroutines. Probe first, then handle the actual bind race.
+        val failed = AtomicBoolean()
+        listenerFailed = failed
+        val guard = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            failed.set(true) // a delayed callback cannot invalidate a newer listener
+            TLog.e(TAG, "cluster server error: ${t.message}")
+        }
+        try {
+            java.net.ServerSocket(CLUSTER_PORT).close()
+            server = guardedServer(CLUSTER_PORT, guard) { module() }
+        } catch (e: Exception) {
+            if (!reportedUnavailable) TLog.w(TAG, "cluster port :$CLUSTER_PORT unavailable; retrying in 5 s", e)
+            reportedUnavailable = true
+            return
+        }
+        reportedUnavailable = false
         TLog.i(TAG, "cluster server on :$CLUSTER_PORT")
         // Web UI without a port in the URL, if this Android build lets apps bind port 80.
         // Probe synchronously first: Ktor binds asynchronously, and a failed bind there would be an
@@ -705,9 +744,13 @@ class ClusterNode(
     private suspend fun mainLoop() {
         var lastBeat = 0L
         var lastNsdCheck = 0L
-        while (scope.isActive) {
+        val owner = checkNotNull(currentCoroutineContext()[Job])
+        while (owner.isActive) {
             try {
-                advertise()
+                if (!ensureListener(owner)) {
+                    delay(5000)
+                    continue
+                }
                 if (!paired) { delay(1000); continue }
                 val me = selfInfo()
                 val eligible = Role.COORDINATOR in me.roles
