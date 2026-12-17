@@ -1,5 +1,6 @@
 package dev.trinity.intelligence
 
+import dev.trinity.SetupGuide
 import dev.trinity.cluster.ClusterNode
 import dev.trinity.cluster.Turn
 import dev.trinity.core.ConfigStore
@@ -145,6 +146,13 @@ class Brain(
     suspend fun answer(userText: String, onDelta: suspend (String) -> Unit, onReset: suspend () -> Unit): String {
         val c = store.current
         lastSources = emptyList()
+        // Keep voice help available while the inference model is still downloading.
+        if (SetupGuide.isHelp(userText)) {
+            val text = SetupGuide.helpAnswer(SetupGuide.Language.from(c.system.language))
+            lastSource = "help"
+            onDelta(text)
+            return text
+        }
         // timers, alarms and reminders: understood and set here, deterministically, on this device
         runCatching { localCommand?.invoke(userText) }.onFailure { TLog.e("Brain", "local command", it) }.getOrNull()?.let { text ->
             lastSource = "timer"

@@ -2,10 +2,10 @@
 
 **One assistant. One personality. All your old phones.**
 
-Trinity turns ordinary Android phones - the ones in your drawer - into one shared, local voice
-assistant: an open alternative to Alexa and Google Home. Every phone runs the same app, shows the
-same animated eyes and speaks as the same personality with a shared conversation. Wake word, speech
-recognition, the language model and the voice all run on the phones themselves.
+Trinity turns Android phones into one shared voice assistant. Each phone shows the same
+animated eyes and can speak with the same personality. **Wake detection runs on the phone.
+Speech recognition defaults to Android’s speech service, often Google, which may send
+command audio to its servers.** Choose Whisper for on-device transcription. See [Privacy](#privacy).
 
 ## Built with the community
 
@@ -15,14 +15,21 @@ and [pull requests](https://github.com/desquerteur/trinity/pulls). Your feedback
 use cases help shape what we build next. We review proposals together with the community;
 not every suggestion is promised a release. See [CONTRIBUTING.md](CONTRIBUTING.md) to take part.
 
-> Status: **0.1.1 – MVP with in-app updates.** See [What works](#what-works-in-01x) and
-> [docs/TESTING.md](docs/TESTING.md) for what is verified on real hardware.
+> **0.3.x prerelease.** See [GitHub Releases](https://github.com/desquerteur/trinity/releases)
+> for signed APKs, versions and checksums. For test scope see [device checks](docs/qa/),
+> [benchmarks](docs/perf/BIG-MODELS.md) and [earlier testing](docs/TESTING.md).
+> Full two-phone acceptance of the current build is still pending.
 
-## What works in 0.1.x
+## What you can do
 
-* **Local voice pipeline:** microWakeWord (on-device) → end-of-speech detection → whisper.cpp →
-  llama.cpp (Qwen2.5 GGUF) streamed sentence by sentence → Piper voice. Follow-up questions without
-  a new wake word, barge-in with the wake word, tap-to-talk, German and English.
+* **Guided setup:** follow the animated face, captions and optional offline Android narration
+  in German or English. Try the time or ask for help without a language model. Replay from
+  Settings. See the [setup guide](docs/SETUP-GUIDE.md).
+* **Voice:** microWakeWord, Android recognition or whisper.cpp, streamed llama.cpp answers
+  and Piper speech. Use the wake phrase or tap to talk. The follow-up window is adjustable.
+* **Shared timers, alarms and reminders:** use the app, voice or the local web dashboard.
+  The dashboard also offers model selection, custom model import, chat and MCP configuration.
+
 * **Animated eyes** with 12 states driven by the real pipeline state, the real microphone level and
   the real TTS output level; colours, shapes, brightness, speed, standby (dimmed eyes, black, clock),
   night mode, portrait/landscape/auto. The face is alive: it flinches when shouted at and leans in
@@ -31,7 +38,7 @@ not every suggestion is promised a release. See [CONTRIBUTING.md](CONTRIBUTING.m
 * **Several phones, one system:** mDNS discovery, pairing by QR code or 6-digit code (also manual IP
   / Tailscale), end-to-end encrypted device links (AES-256-GCM), heartbeats, reconnect, coordinator
   election with terms and split-brain protection, shared settings and shared conversation.
-* **Device arbitration:** when several phones hear the wake word, exactly one answers.
+* **Device arbitration:** phones that hear the same wake phrase coordinate to choose one responder.
 * **Load-balanced inference:** phones without a model (or on battery) get answers from the others;
   requests are moved if a node leaves.
 * **Portable mode:** take a phone off the charger - it keeps running as Trinity on battery, becomes a
@@ -44,34 +51,27 @@ not every suggestion is promised a release. See [CONTRIBUTING.md](CONTRIBUTING.m
 * Optional OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp server, cloud - only if you
   configure it).
 
-Not yet: model sharding across phones, the OpenAI-compatible API gateway for other apps, Home
-Assistant, long-term memory, a custom "Hey Trinity" wake word. See [ROADMAP](#roadmap).
+Combined model inference is experimental. Do not assume it beats running a model on one
+phone. See the [performance notes](docs/perf/BIG-MODELS.md) before enabling it.
 
 ## Install
 
-1. On each phone open the [latest release](https://github.com/desquerteur/trinity/releases/latest)
-   and download `trinity-<version>.apk` (Android 8.0+, 64-bit ARM).
-2. Open the file and allow "install unknown apps" for your browser when Android asks.
-3. First phone: **Create a new Trinity system** → name, room → personality (name, language, wake word,
-   voice) → model → permissions. The models are downloaded once over Wi-Fi
-   (≈ 60 MB speech recognition, ≈ 65 MB voice, 0.5-2 GB language model) and checked with SHA-256.
-4. More phones: on a phone that is already set up, long-press the screen beside the face (or keep
-   holding on the face for about two seconds) → **Add device** and scan the QR code with the new
-   phone (*Join an existing system*), or type the 6-digit code.
-5. Say the wake word (e.g. "Hey Jarvis") or tap the screen – between or beside the eyes, a tap on
-   an eye is a poke – then ask: *"Wie spät ist es?"*
+1. Download the signed APK from [Releases](https://github.com/desquerteur/trinity/releases)
+   on each Android 8.0+ phone with 64-bit ARM. Open it and allow installation from that
+   source if Android asks.
+2. On the first phone, select a language and **Create a new Trinity system**. Check Wi-Fi
+   and internet access, then choose the device name, room, personality and compute role.
+3. Before granting microphone access, choose Android recognition or Whisper. Start Trinity
+   and check model downloads and the local web address. Wait for the models you need.
+4. To add a phone, long-press beside the eyes on an existing member, choose **Add device**,
+   then **Join an existing system** on the new phone. Use the QR code or six-digit code.
+   Joining keeps the existing system’s settings.
+5. On a new system, try **Hey Luna**, wait for the cue and ask *What time is it?* or
+   *Wie spät ist es?* Use your configured wake phrase if different. For help, ask *Help*
+   or *Hilfe*. Tap beside the eyes to speak without the wake phrase.
 
-Updating: from 0.1.1 on, Trinity updates itself (Settings → Updates, or the banner on the face). 0.1.0 has
-no updater yet – install 0.1.1 over it once by hand; settings and pairing are kept.
-
-Tips: allow Trinity to ignore battery optimisation; keep phones on chargers; on Xiaomi/Huawei/Samsung
-also allow autostart / "unrestricted" battery use.
-
-| Phone RAM | Suggested model |
-|---|---|
-| 2–3 GB | Qwen2.5 0.5B, or "voice satellite only" |
-| 4–6 GB | Qwen2.5 1.5B (default) |
-| 8 GB+ | Qwen2.5 3B |
+Use **Settings → Updates** for subsequent builds. Keep the prerelease channel selected
+for 0.3.x patches. Updates do not require a fresh setup.
 
 ## Build
 
@@ -93,17 +93,30 @@ bash native/build-android.sh       # llama.cpp + whisper.cpp for arm64 (pinned c
 
 ## Privacy
 
-Audio is analysed on the phone for the wake word and is not stored or sent anywhere before it is
-heard; after it, the recording is transcribed on the same phone and discarded. Only text travels
-between your paired phones, encrypted. No cloud, no telemetry, no account. The only internet requests besides model downloads are the
-update checks against the public GitHub Releases API (no identifiers sent; channel selectable). The model servers listen
-on localhost only.
+* **Wake vs. transcription:** microWakeWord checks the wake phrase on the phone. For
+  commands after activation, tap-to-talk or enabled follow-ups, Trinity defaults to the
+  [Android speech service](https://developer.android.com/reference/android/speech/SpeechRecognizer).
+  Its provider depends on the device. It may process audio remotely. If unavailable or
+  if recognition fails, Trinity can fall back to Whisper and may need you to speak again.
+* **Local transcription:** select **Whisper** during setup or in **Settings → Models →
+  Speech recognition engine**. This applies across the system. Each phone needs the
+  Whisper model. This changes transcription, not how answers are researched or shared.
+  Setup narration uses an installed offline Android voice when available; normal local
+  speech output uses Piper.
+* **Paired phones:** recent conversation memory is shared by default. Change it in
+  **Settings → Memory**. Devices also exchange system settings and timers. Optional
+  name training shares voice templates. The dashboard uses HTTP on the local network;
+  use a trusted network, set a web PIN and do not expose it to the public internet.
+* **Other network use:** model downloads, connectivity checks and update checks use the
+  internet. Web research can send search terms to search providers and fetch pages.
+  Configured external inference services and MCP tools can receive prompts or tool inputs.
+  Choosing Whisper does not turn these features off.
 
 ## Roadmap
 
 1. Hardware test on several phones, battery/thermal tuning, compatibility matrix
 2. OpenAI-compatible API gateway with per-app API keys, rate limits and usage stats
-3. Model sharding (llama.cpp RPC through an authenticated tunnel) and a benchmark-driven deployment planner
+3. Validate combined inference and disconnected fallback across real phones
 4. "Hey Trinity" microWakeWord model; wake-word import
 5. Home Assistant (tool calls, per-device permissions, confirmation, state feedback)
 6. Long-term memory with search, export and per-user privacy

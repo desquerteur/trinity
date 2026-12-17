@@ -7,8 +7,8 @@ plugins {
 
 // Every release must raise versionCode, otherwise the in-app updater ignores it.
 // Test builds can override both: -PtrinityVersionName=0.1.1-rc1 -PtrinityVersionCode=2
-val trinityVersionName = (findProperty("trinityVersionName") as String?) ?: "0.3.43"
-val trinityVersionCode = (findProperty("trinityVersionCode") as String?)?.toInt() ?: 52
+val trinityVersionName = (findProperty("trinityVersionName") as String?) ?: "0.3.44"
+val trinityVersionCode = (findProperty("trinityVersionCode") as String?)?.toInt() ?: 53
 
 android {
     namespace = "dev.trinity"

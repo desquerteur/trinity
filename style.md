@@ -418,3 +418,11 @@ The preview draws the eyes as plain rounded shapes (46 % radius); the app keeps 
 Models uses the existing dashboard card, select, muted helper/status text and
 Save/Discard row. No new palette, font, image, spacing, animation or CSS.
 The status is plain text and shows the active cache, not just the saved selection.
+
+## Setup guide
+
+Use the existing scrollable black setup page, native controls and type. The 104 dp eye panel
+uses the cyan accent before setup and the system eye colour during practice or replay. Set
+captions in white at 16 sp and separate wake examples in cyan at 16 sp. Keep Play/Stop, Skip
+and navigation available without sound. Use the existing choice rows for the system recognizer;
+keep the audio disclosure visible even if the guide is skipped. Do not speak wake examples.

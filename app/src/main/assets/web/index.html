@@ -164,7 +164,7 @@ pre.log{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;whit
   <p class="dim small">Combined splits the model's layers across the phones' RAM (llama.cpp RPC over Wi-Fi), so a model too big for one phone fits. Switching reloads the model, which takes a few minutes.</p>
   <div class="small dim" id="mBench"></div>
   <div class="row"><button type="button" class="sec" id="benchAgain">Measure again</button></div>
-  <label>Speech recognition engine</label><select name="sttEngine"><option value="android">Android system recognizer (Google, live words) – default</option><option value="whisper">Whisper (local, offline)</option></select>
+  <label>Speech recognition engine</label><select name="sttEngine"><option value="android">Android speech service (often Google; may send audio to servers) – default</option><option value="whisper">Whisper (local, offline)</option></select>
   <label>Voice (TTS, matching the system language)</label><select name="voiceId"></select>
   <div class="row"><button>Save</button><button type="button" class="sec" data-act="reset">Discard changes</button></div>
  </form>

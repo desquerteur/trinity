@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.trinity.BuildConfig
+import dev.trinity.SetupGuide
 import dev.trinity.TrinityApp
 import dev.trinity.core.SecretBox
 import dev.trinity.models.ModelCatalog
@@ -31,7 +32,7 @@ import dev.trinity.voice.wakeword.WakeWordCatalog
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onGuide: () -> Unit) {
     val rt = TrinityApp.runtime
     val ctx = LocalContext.current
     val cfg by rt.store.config.collectAsState()
@@ -42,6 +43,8 @@ fun SettingsScreen(onBack: () -> Unit) {
     fun set(t: (dev.trinity.core.DeviceConfig) -> dev.trinity.core.DeviceConfig) = rt.store.updateAsync(t)
 
     Page("Settings", onBack = onBack) {
+        val guideLanguage = SetupGuide.Language.from(sys.language)
+        SecondaryButton(guideLanguage.text("Einführung wiederholen", "Replay setup guide"), onClick = onGuide)
         UpdateSection()
         Section("Personality (all devices)") {
             var name by remember { mutableStateOf(sys.assistantName) }
@@ -66,7 +69,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             Hint("Language model of the system:")
             Choice(ModelCatalog.of(ModelKind.LLM).map { it.id to "${it.title} (${mb(it.sizeBytes / 1048576)}, ~${mb(it.ramMb.toLong())} RAM)" }, sys.llmModelId) { v -> setSys { it.copy(llmModelId = v) } }
             Hint("Speech recognition engine:")
-            Choice(listOf("android" to "Android system recognizer (Google, live words) – default", "whisper" to "Whisper (local, offline)"), sys.sttEngine) { v -> setSys { it.copy(sttEngine = v) } }
+            Choice(listOf("android" to "Android speech service (often Google; may send audio to servers) – default", "whisper" to "Whisper (local, offline)"), sys.sttEngine) { v -> setSys { it.copy(sttEngine = v) } }
             val vs by rt.voice.status.collectAsState()
             if (!rt.androidStt.available()) Hint("⚠ No system speech recognizer on this phone – Trinity uses Whisper.")
             if (vs.sttUsed.isNotEmpty()) Hint("Last question: recognized by ${vs.sttUsed} in ${"%.1f".format(vs.sttMs / 1000f)} s – \"${vs.lastHeard.take(60)}\"")

@@ -63,11 +63,13 @@ class MainActivity : ComponentActivity() {
                     } else ctl.show(WindowInsetsCompat.Type.systemBars())
                 }
                 if (!cfg.onboarded) {
-                    Onboarding(onDone = { screen = "home" })
+                    Onboarding(onDone = { practice -> screen = if (practice) "guide-practice" else "home" })
                 } else {
-                    BackHandler(enabled = screen != "home") { screen = "home" }
+                    BackHandler(enabled = screen != "home" && !screen.startsWith("guide-")) { screen = "home" }
                     when (screen) {
-                        "settings" -> SettingsScreen { screen = "home" }
+                        "settings" -> SettingsScreen(onBack = { screen = "home" }, onGuide = { screen = "guide-replay" })
+                        "guide-practice" -> VoiceGuide(practice = true, onBack = { screen = "home" }, onDone = { screen = "home" })
+                        "guide-replay" -> VoiceGuide(practice = false, onBack = { screen = "settings" }, onDone = { screen = "settings" })
                         "cluster" -> ClusterScreen { screen = "home" }
                         "add" -> AddDeviceScreen { screen = "home" }
                         "log" -> DiagnosticsScreen { screen = "home" }
