@@ -521,11 +521,14 @@ internal fun TimerBoard(
                     .border(m.haloWidth.dp, palette.alert, RoundedCornerShape((RADIUS_STOP + m.haloOffset).dp)),
             )
         }
-        Box(
-            Modifier.absoluteOffset(s.x.dp, s.y.dp).size(s.w.dp, s.h.dp).graphicsLayer { alpha = enter.value }.clip(RoundedCornerShape(RADIUS_STOP.dp))
-                .background(palette.alert).clickable(onClickLabel = stopLabel, role = Role.Button, onClick = onStop),
-            contentAlignment = Alignment.Center,
-        ) { BoardText(stopLabel, scale.button * textScale, palette.onAlert, FontWeight.Bold) }
+        // A press that began on the previous alert must not complete on its successor.
+        androidx.compose.runtime.key(scene.lead.id) {
+            Box(
+                Modifier.absoluteOffset(s.x.dp, s.y.dp).size(s.w.dp, s.h.dp).graphicsLayer { alpha = enter.value }.clip(RoundedCornerShape(RADIUS_STOP.dp))
+                    .background(palette.alert).clickable(onClickLabel = stopLabel, role = Role.Button, onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) { BoardText(stopLabel, scale.button * textScale, palette.onAlert, FontWeight.Bold) }
+        }
     }
 
     if (clock != null) {

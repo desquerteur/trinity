@@ -222,7 +222,9 @@ class TimerManager(
 
     fun cancelAll() = _items.value.forEach { cancel(it.id) }
 
-    fun stopRinging(): Boolean = synchronized(lock) {
+    /** Buttons target the alert they displayed. Voice and legacy API calls target the current one. */
+    fun stopRinging(expectedId: String? = null): Boolean = synchronized(lock) {
+        if (expectedId != null && expectedId != _ringing.value?.id) return@synchronized false
         val job = ringJob
         if (job != null) {
             job.cancel()
@@ -331,7 +333,10 @@ class TimerManager(
             setSound(null, null)
         })
         val open = PendingIntent.getActivity(context, 2, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getBroadcast(context, 3, Intent(context, TimerReceiver::class.java).setAction(TimerReceiver.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+        // Extras alone do not distinguish PendingIntents. A delayed tap must retain its original ID.
+        val stopIntent = Intent(context, TimerReceiver::class.java).setAction(TimerReceiver.ACTION_STOP)
+            .setData(Uri.fromParts("trinity-stop", item.id, null))
+        val stop = PendingIntent.getBroadcast(context, 3, stopIntent, PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(TimerText.title(item, de))
@@ -398,7 +403,7 @@ class TimerReceiver : BroadcastReceiver() {
                 if (rt.store.current.onboarded) runCatching { TrinityService.start(context) }.onFailure { TLog.w("Timer", "service start: ${it.message}") }
                 intent.getStringExtra("id")?.let { rt.timers.fire(it) }
             }
-            ACTION_STOP -> rt.timers.stopRinging()
+            ACTION_STOP -> intent.data?.schemeSpecificPart?.let { rt.timers.stopRinging(it) }
         }
     }
 

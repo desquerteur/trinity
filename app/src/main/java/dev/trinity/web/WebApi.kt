@@ -212,7 +212,19 @@ class WebApi(private val rt: TrinityRuntime) {
                 ok(timersJson())
             }
         }
-        post("/api/timers/stop") { guarded { ok(timersJson().put("stopped", rt.timers.stopRinging())) } }
+        post("/api/timers/stop") {
+            guarded {
+                // Older clients send {} or no body. Never treat a read error as an untargeted Stop.
+                val request = JSONObject(call.receiveText().ifBlank { "{}" })
+                val id = if (request.has("id")) {
+                    val value = request.opt("id")
+                    require(value is String && value.isNotBlank()) { "Expected a non-empty timer ID" }
+                    value
+                } else null
+                val stopped = rt.timers.stopRinging(id)
+                ok(timersJson().put("stopped", stopped))
+            }
+        }
 
         // test path: a WAV (16-bit PCM) through the real system recognizer instead of the microphone (Android 13+)
         post("/api/debug/stt") {
@@ -379,6 +391,7 @@ class WebApi(private val rt: TrinityRuntime) {
     private fun timersJson(): JSONObject {
         val now = System.currentTimeMillis()
         val de = rt.store.current.system.language != "en"
+        val alert = rt.timers.ringing.value
         return JSONObject()
             .put("timers", JSONArray().apply {
                 rt.timers.items.value.forEach { t ->
@@ -386,7 +399,8 @@ class WebApi(private val rt: TrinityRuntime) {
                         .put("fireAt", t.fireAt).put("remainingMs", (t.fireAt - now).coerceAtLeast(0)).put("durationMs", t.durationMs))
                 }
             })
-            .put("ringing", rt.timers.ringing.value?.let { dev.trinity.timers.TimerText.title(it, de) } ?: "")
+            .put("ringingId", alert?.id ?: "")
+            .put("ringing", alert?.let { dev.trinity.timers.TimerText.title(it, de) } ?: "")
     }
 
     private fun state(): JSONObject {
@@ -455,7 +469,7 @@ class WebApi(private val rt: TrinityRuntime) {
             .put("name", nameJson())
             .put("admin", dev.trinity.admin.DeviceControl.status(rt.context).put("keepScreenOn", c.keepScreenOn))
             .put("network", JSONObject().put("online", net.internet).put("wifi", net.lan).put("ssid", "").put("wifiBand", net.wifiBand))
-            .also { o -> timersJson().let { t -> o.put("timers", t.get("timers")).put("ringing", t.get("ringing")) } }
+            .also { o -> timersJson().let { t -> o.put("timers", t.get("timers")).put("ringing", t.get("ringing")).put("ringingId", t.get("ringingId")) } }
     }
 
     companion object {

@@ -295,7 +295,7 @@ fun Home(onNavigate: (String) -> Unit) {
                     timerView, plan, scene, timerScale, timerPalette, now, de, textScale, animate = !still && !night,
                     clock = if (clockStandby) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now)) else null,
                     // Stop ends the alert and nothing else; the button consumes its tap, so it never talks or pokes.
-                    onStop = { if (!rt.timers.stopRinging()) rt.voice.interrupt() },
+                    onStop = { rt.timers.stopRinging(scene.lead.id) },
                 )
             }
         } else if (timers.isNotEmpty() && !menu && !blackStandby && !clockStandby) {
