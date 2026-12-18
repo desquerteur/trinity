@@ -50,4 +50,33 @@ signed with the same key, otherwise Android refuses to install them over an exis
 
 ## 4. Publishing a release
 
-GitHub Actions are not used (billing). Releases are built locally on lexivers and published with`nscripts/release.py, which also uploads the `update.json` manifest the in-app updater reads:`n`n```bash`nexport GH_TOKEN=...            # token with contents:write on desquerteur/trinity`npython scripts/release.py release/trinity-0.1.1.apk 0.1.1 3 docs/release-notes/0.1.1.md`n# add --stable for a non-prerelease`n```n`nRaise `trinityVersionCode` in app/build.gradle.kts for every release (or pass`n`-PtrinityVersionName=... -PtrinityVersionCode=...`); the updater compares version codes.`n
+Build locally. **Test before publishing**, including for patch releases:
+
+1. Raise `trinityVersionCode` and update `trinityVersionName` in
+   `app/build.gradle.kts`. Build the signed APK and verify its signing
+   certificate, version and checksum. Keep this exact artifact for publication.
+2. Run `./gradlew :app:testReleaseUnitTest` on the same revision and verify
+   the release XML reports. Run the relevant Android regression checks
+   before uploading anything. For Piper playback changes, check actual
+   AudioTrack output at the affected rates, including after restart.
+   Record the device, build and scope; a helper test is not a full APK test.
+3. Stop on failure or incomplete checks. After a fix, repeat the affected
+   checks and the release suite. Confirm that the tested source is on
+   remote `main` and the release tag will point to that revision.
+4. Only then publish with `GH_TOKEN` provided by the secrets catalog
+   (repository contents write permission). For example, with the matching
+   version name and code set in the shell:
+
+```bash
+python scripts/release.py "release/trinity-$version.apk" "$version" "$code" "docs/release-notes/$version.md"
+```
+
+The default is a prerelease; use `--stable` only for a stable release.
+Verify the published APK digest and size against the local artifact and
+the tag's `update.json`.
+
+To withdraw a faulty release from GitHub update checks, mark it as a draft
+and verify the previous eligible release is selected from the public feed.
+Changing the GitHub “latest” label alone does not affect Trinity's version
+ordering. Withdrawal does not downgrade installed apps or disable
+[LAN offers](UPDATES.md#where-updates-come-from) from newer peers.
