@@ -106,20 +106,24 @@ class PiperTts(private val context: Context) {
 
     private val speakLock = Any()
 
+    private fun outputTrack(rate: Int): AudioTrack = AudioTrack.Builder()
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+        .setBufferSizeInBytes(monoFloatBufferBytes(
+            rate, AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT),
+        ))
+        .setTransferMode(AudioTrack.MODE_STREAM)
+        .build()
+
     private fun speakBlocking(text: String, speed: Float) {
         val engine = tts ?: error("voice not loaded")
         stopped = false
         val rate = engine.sampleRate()
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT), rate))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        val t = outputTrack(rate)
         track = t
-        t.play()
         var written = 0L
         try {
+            t.play()
             val lang = engine.lang().ifEmpty { "en-us" }
             val ph = piperPhonemizeText(text, lang) ?: error("phonemizer failed")
             val codepoints = try { Array(ph.numSentences) { i -> ph.getPhonemes(i) } } finally { ph.close() }
@@ -176,14 +180,11 @@ class PiperTts(private val context: Context) {
                 }
             } finally { audio.put(eos to FloatArray(0)) }
         }, "trinity-tts-gen")
+        // Fail in the caller before either worker starts if Android rejects the output.
+        // An exception outside the writer thread's try/finally would otherwise escape it.
+        val t = outputTrack(rate)
         val out = Thread({
             var err: Throwable? = null
-            val t = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT), rate))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
             track = t
             var written = 0L
             try {
