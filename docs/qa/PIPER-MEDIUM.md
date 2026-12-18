@@ -98,4 +98,4 @@ across 28 fresh XML reports, with no failures, errors or skips. The three
 cases cover 22,050 Hz rounding, platform minimums and already aligned sizes,
 and rejection of an unsupported output format. These tests cover buffer
 calculation, not playback. The [release checklist](../BUILD.md#4-publishing-a-release)
-requires both the suite and relevant Android checks before future publication.
+requires both the suite and relevant Android checks immediately after publication.
