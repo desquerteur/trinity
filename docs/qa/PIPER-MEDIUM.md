@@ -51,3 +51,41 @@ were non-silent at 22,050 Hz. This tests the mapping from supplied phonemes,
 not the Android phonemizer, audible pronunciation or offline restart.
 Keep existing voice IDs and cached files intact. Android validation and
 attribution are required before changing new-system defaults.
+
+## Follow-up: isolated Android check, 18 December 2026
+
+**Passed on Android 14 x86_64 with host audio disabled.** A separate
+test app used the same piper-phonemize 1.6.1 and sherpa-onnx 2.0.3 libraries
+and an exact copy of the [0.3.45 buffer helper](../../app/src/main/java/dev/trinity/voice/PlaybackBuffer.kt).
+The APK had no Internet permission. This was not a test of the full
+Trinity APK, physical speakers, or ARM performance.
+
+1. Stage the two pinned ONNX files, check the raw model and configuration
+   hashes and create separate local models with metadata and token tables.
+   Verify the adapted model and table hashes before loading.
+2. Run the five fixture texts for each voice through the Android phonemizer.
+   Capture the generated WAV files and native token traces. Play the first
+   sentence for each voice on a mono float AudioTrack and wait for its
+   playback head to reach the number of frames written.
+3. Force-stop the test app, remove both raw input files and start a new
+   process. Reuse only the locally prepared voices and repeat step 2.
+
+All 20 phoneme strings and native ID sequences matched the reference
+(405 IDs per voice per process). All 20 WAVs were non-silent mono PCM16
+at 22,050 Hz. All four AudioTrack runs completed and the final run's Android
+crash buffer was empty. These measurements do not establish audible quality.
+
+### What failed before the fix
+
+- The first diagnostic used a lambda. The native callback requires a concrete
+  class implementing the typed invoke(FloatArray) method. The shipped
+  Collector and AudioSink already do this.
+- After correcting the test callback, synthesis succeeded but AudioTrack
+  rejected the old buffer size. The reported minimum was 8,048 bytes.
+  A quarter second at 22,050 Hz is 22,050 bytes of mono float audio,
+  not divisible by the four-byte frame size. The 0.3.45 helper rounds
+  this to 22,052 bytes. Both short and streamed playback use this helper.
+
+No replacement model is bundled or activated by 0.3.45. Before changing
+defaults, verify native ARM playback, listening quality, attribution,
+existing selections and reuse of legacy downloads on upgrade.
