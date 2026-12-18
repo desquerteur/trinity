@@ -78,3 +78,11 @@ performance. No timeout or recognizer default was changed.
   that failure and the external eSpeak setup exception, not a Trinity crash.
 - After the final English run, the dashboard root and `/api/state` each
   returned HTTP 200. The emulator and its temporary ADB forwards were removed.
+
+## Release JVM suite
+
+On 18 December 2026, `:app:testReleaseUnitTest` ran against the unchanged
+0.3.44 app and Gradle sources. All 154 tests passed, including the five
+SetupGuideTest cases. The 27 XML reports were newer than the run start;
+their totals matched the individual test cases, with no failures, errors
+or skips. These tests do not exercise a live Android microphone.
