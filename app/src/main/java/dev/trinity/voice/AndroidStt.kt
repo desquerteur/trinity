@@ -70,6 +70,7 @@ class AndroidStt(private val context: Context) {
         onLevel: (Float) -> Unit = {},
         audio: AudioInput? = null,
     ): Result {
+        if (cancelled()) return Result.NoSpeech
         val s = Session()
         main.post { begin(s, language, onPartial, onLevel, audio) }
 
@@ -81,10 +82,10 @@ class AndroidStt(private val context: Context) {
                 val now = System.currentTimeMillis()
                 val quiet = now - s.lastLoudAt > silenceMs
                 when {
-                    cancelled() -> { cancel(s); s.finish(Result.NoSpeech) }
+                    cancelled() -> cancel(s)
                     // recorded audio: the recognizer ends by itself when the stream closes
                     audio != null -> Unit
-                    s.words.isBlank() -> if (now - start > noSpeechTimeoutMs && quiet) { cancel(s); s.finish(Result.NoSpeech) }
+                    s.words.isBlank() -> if (now - start > noSpeechTimeoutMs && quiet) cancel(s)
                     !stopRequested && now - s.lastWordAt > silenceMs && quiet -> {
                         stopRequested = true
                         main.post { runCatching { s.recognizer?.stopListening() } } // final result follows
@@ -94,15 +95,19 @@ class AndroidStt(private val context: Context) {
                 if (now - start > maxMs) s.finish(if (s.words.isBlank()) Result.NoSpeech else Result.Text(s.words.trim()))
             }
         } catch (_: InterruptedException) {
-            s.finish(Result.NoSpeech)
+            cancel(s)
             Thread.currentThread().interrupt()
         } finally {
             main.post { runCatching { s.recognizer?.destroy() }; s.recognizer = null }
         }
-        return s.result
+        return if (cancelled()) Result.NoSpeech else s.result
     }
 
-    private fun cancel(s: Session) { main.post { runCatching { s.recognizer?.cancel() } } }
+    private fun cancel(s: Session) {
+        // Seal the result before the service can report an error with stale partial words.
+        s.finish(Result.NoSpeech)
+        main.post { runCatching { s.recognizer?.cancel() } }
+    }
 
     private fun begin(s: Session, language: String, onPartial: (String) -> Unit, onLevel: (Float) -> Unit, audio: AudioInput?) {
         if (s.finished) return
@@ -112,7 +117,8 @@ class AndroidStt(private val context: Context) {
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {
+                override fun onRmsChanged(rmsdB: Float): Unit = synchronized(s) {
+                    if (s.finished) return@synchronized
                     // Google reports roughly -2..10 dB
                     onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
                     if (rmsdB > LOUD_DB) s.lastLoudAt = System.currentTimeMillis()
@@ -120,6 +126,7 @@ class AndroidStt(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
                 override fun onError(error: Int) {
+                    if (s.finished) return
                     val noSpeech = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                     if (!noSpeech) TLog.w(TAG, "recognizer error $error")
                     s.finish(when {
@@ -129,11 +136,13 @@ class AndroidStt(private val context: Context) {
                     })
                 }
                 override fun onResults(results: Bundle?) {
+                    if (s.finished) return
                     val t = first(results)?.takeIf { it.isNotBlank() } ?: s.words
                     s.finish(if (t.isBlank()) Result.NoSpeech else Result.Text(t.trim()))
                 }
-                override fun onPartialResults(partial: Bundle?) {
-                    val t = first(partial) ?: return
+                override fun onPartialResults(partial: Bundle?): Unit = synchronized(s) {
+                    if (s.finished) return@synchronized
+                    val t = first(partial) ?: return@synchronized
                     if (t.isNotBlank() && t != s.words) {
                         s.words = t
                         s.lastWordAt = System.currentTimeMillis()
